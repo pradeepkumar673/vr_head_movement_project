@@ -182,6 +182,26 @@ export default function App(): React.JSX.Element {
         <View style={styles.viewerOverlayBottom}>
           <TouchableOpacity
             style={styles.viewerBtn}
+            onPress={() =>
+              void updateAndSave({
+                ...settings,
+                lens: { ...settings.lens, ipdOffsetPx: clampRange(settings.lens.ipdOffsetPx - 8, -120, 240, 4) },
+              })
+            }>
+            <Text style={styles.btnText}>IPD -</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.viewerBtn}
+            onPress={() =>
+              void updateAndSave({
+                ...settings,
+                lens: { ...settings.lens, ipdOffsetPx: clampRange(settings.lens.ipdOffsetPx + 8, -120, 240, 4) },
+              })
+            }>
+            <Text style={styles.btnText}>IPD + ({settings.lens.ipdOffsetPx})</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.viewerBtn}
             onPress={() => void nativeMod?.recenterOrientation()}>
             <Text style={styles.btnText}>Recenter</Text>
           </TouchableOpacity>
@@ -418,7 +438,7 @@ export default function App(): React.JSX.Element {
                 onPress={() =>
                   void updateAndSave({
                     ...settings,
-                    lens: { ...settings.lens, k1: 0.22, k2: 0.14, scale: 1.0, ipdOffsetPx: 0 },
+                    lens: { ...settings.lens, k1: 0.22, k2: 0.12, scale: 0.95, ipdOffsetPx: 80 },
                   })
                 }>
                 <Text style={styles.btnText}>Cardboard Preset</Text>
@@ -428,7 +448,7 @@ export default function App(): React.JSX.Element {
                 onPress={() =>
                   void updateAndSave({
                     ...settings,
-                    lens: { ...settings.lens, k1: 0.30, k2: 0.18, scale: 0.95, ipdOffsetPx: 8 },
+                    lens: { ...settings.lens, k1: 0.12, k2: 0.05, scale: 0.9, ipdOffsetPx: 112 },
                   })
                 }>
                 <Text style={styles.btnText}>Jio-Style Preset</Text>
@@ -440,13 +460,13 @@ export default function App(): React.JSX.Element {
               onMinus={() =>
                 void updateAndSave({
                   ...settings,
-                  lens: { ...settings.lens, ipdOffsetPx: clampRange(settings.lens.ipdOffsetPx - 4, -120, 120, 4) },
+                  lens: { ...settings.lens, ipdOffsetPx: clampRange(settings.lens.ipdOffsetPx - 8, -120, 240, 4) },
                 })
               }
               onPlus={() =>
                 void updateAndSave({
                   ...settings,
-                  lens: { ...settings.lens, ipdOffsetPx: clampRange(settings.lens.ipdOffsetPx + 4, -120, 120, 4) },
+                  lens: { ...settings.lens, ipdOffsetPx: clampRange(settings.lens.ipdOffsetPx + 8, -120, 240, 4) },
                 })
               }
             />

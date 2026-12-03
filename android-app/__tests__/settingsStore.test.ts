@@ -38,7 +38,7 @@ describe('settingsStore', () => {
     expect(s.tracking.rollSensitivity).toBe(2.3);
     expect(s.tracking.deadZoneDeg).toBe(5.0);
     expect(s.tracking.smoothingAlpha).toBe(0.95);
-    expect(s.lens.ipdOffsetPx).toBe(120);
+    expect(s.lens.ipdOffsetPx).toBe(240);
     expect(s.lens.scale).toBe(1.5);
     expect(s.lens.k1).toBe(0);
     expect(s.lens.brightness).toBe(0.4);

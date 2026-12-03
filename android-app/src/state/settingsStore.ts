@@ -26,10 +26,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     invertRoll: false,
   },
   lens: {
-    ipdOffsetPx: 0,
-    scale: 1.0,
-    k1: 0.22,
-    k2: 0.14,
+    ipdOffsetPx: 112,
+    scale: 0.9,
+    k1: 0.12,
+    k2: 0.05,
     brightness: 1.0,
     cropPercent: 0,
     showTestGrid: false,
@@ -70,7 +70,7 @@ export function sanitizeSettings(raw: Partial<AppSettings>): AppSettings {
     lens: {
       ...DEFAULT_SETTINGS.lens,
       ...(raw.lens ?? {}),
-      ipdOffsetPx: clampRange(raw.lens?.ipdOffsetPx ?? DEFAULT_SETTINGS.lens.ipdOffsetPx, -120, 120, 4),
+      ipdOffsetPx: clampRange(raw.lens?.ipdOffsetPx ?? DEFAULT_SETTINGS.lens.ipdOffsetPx, -120, 240, 4),
       scale: clampRange(raw.lens?.scale ?? DEFAULT_SETTINGS.lens.scale, 0.5, 1.5, 0.05),
       k1: clampRange(raw.lens?.k1 ?? DEFAULT_SETTINGS.lens.k1, 0.0, 0.8, 0.02),
       k2: clampRange(raw.lens?.k2 ?? DEFAULT_SETTINGS.lens.k2, 0.0, 0.8, 0.02),

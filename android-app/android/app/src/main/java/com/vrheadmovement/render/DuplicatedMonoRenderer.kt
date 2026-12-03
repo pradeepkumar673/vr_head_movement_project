@@ -15,12 +15,12 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 data class OpticalParams(
-    val k1: Float = 0.22f,
-    val k2: Float = 0.14f,
-    val scale: Float = 1.0f,
+    val k1: Float = 0.12f,
+    val k2: Float = 0.05f,
+    val scale: Float = 0.90f,
     val brightness: Float = 1.0f,
     val cropPercent: Float = 0.0f,
-    val ipdOffsetPx: Float = 0.0f,
+    val ipdOffsetPx: Float = 112.0f,
     val showTestGrid: Boolean = false
 )
 
@@ -66,6 +66,7 @@ class DuplicatedMonoRenderer(
     private var uBrightnessLoc = 0
     private var uCropLoc = 0
     private var uShowGridLoc = 0
+    private var uAspectFixLoc = 0
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         release()
@@ -82,6 +83,7 @@ class DuplicatedMonoRenderer(
         uBrightnessLoc = GLES20.glGetUniformLocation(programId, "uBrightness")
         uCropLoc = GLES20.glGetUniformLocation(programId, "uCrop")
         uShowGridLoc = GLES20.glGetUniformLocation(programId, "uShowGrid")
+        uAspectFixLoc = GLES20.glGetUniformLocation(programId, "uAspectFix")
 
         val tex = IntArray(1)
         GLES20.glGenTextures(1, tex, 0)
@@ -127,10 +129,16 @@ class DuplicatedMonoRenderer(
             }
         }
 
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(programId)
 
         val p = HeadsetRenderBridge.opticalParams
+        val halfW = (surfaceWidth / 2).coerceAtLeast(1)
+        val eyeAspect = halfW.toFloat() / surfaceHeight.coerceAtLeast(1).toFloat()
+        val videoAspect = texBufWidth.toFloat() / texBufHeight.coerceAtLeast(1).toFloat()
+        val aspectFix = (videoAspect / eyeAspect).coerceIn(0.5f, 3.0f)
+
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
         GLES20.glUniform1i(uTexLoc, 0)
@@ -141,6 +149,7 @@ class DuplicatedMonoRenderer(
         GLES20.glUniform1f(uBrightnessLoc, p.brightness)
         GLES20.glUniform1f(uCropLoc, p.cropPercent / 100f)
         GLES20.glUniform1f(uShowGridLoc, if (p.showTestGrid) 1.0f else 0.0f)
+        GLES20.glUniform1f(uAspectFixLoc, aspectFix)
 
         quadVertices.position(0)
         GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, 16, quadVertices)
@@ -150,16 +159,20 @@ class DuplicatedMonoRenderer(
         GLES20.glVertexAttribPointer(aUvLoc, 2, GLES20.GL_FLOAT, false, 16, quadVertices)
         GLES20.glEnableVertexAttribArray(aUvLoc)
 
-        val halfW = surfaceWidth / 2
         val ipd = p.ipdOffsetPx.toInt()
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
 
-        // Left eye viewport (duplicated mono)
+        // Left eye viewport (duplicated mono, scissored to left half so positive IPD never bleeds into right eye)
+        GLES20.glScissor(0, 0, halfW, surfaceHeight)
         GLES20.glViewport(ipd, 0, halfW, surfaceHeight)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-        // Right eye viewport (duplicated mono: exact same source texture)
+        // Right eye viewport (duplicated mono, scissored to right half)
+        GLES20.glScissor(halfW, 0, surfaceWidth - halfW, surfaceHeight)
         GLES20.glViewport(halfW - ipd, 0, halfW, surfaceHeight)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
     }
 
     fun release() {
@@ -225,12 +238,15 @@ class DuplicatedMonoRenderer(
             uniform float uBrightness;
             uniform float uCrop;
             uniform float uShowGrid;
+            uniform float uAspectFix;
 
             void main() {
                 vec2 centered = (vUv - 0.5) * 2.0 / max(uScale, 0.1);
                 float r2 = dot(centered, centered);
                 float distort = 1.0 + uK1 * r2 + uK2 * r2 * r2;
-                vec2 uv = centered * distort * 0.5 + 0.5;
+                vec2 distorted = centered * distort;
+                distorted.y *= uAspectFix;
+                vec2 uv = distorted * 0.5 + 0.5;
                 uv = uv * (1.0 - 2.0 * uCrop) + uCrop;
 
                 if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
