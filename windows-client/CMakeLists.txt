@@ -1,13 +1,32 @@
-cmake_minimum_required(VERSION 3.20)
-project(vr_head_movement_client LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.21)
+project(vr_head_movement_client LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+
+include(FetchContent)
+
+set(USE_MBEDTLS ON CACHE BOOL "" FORCE)
+set(NO_WEBSOCKET ON CACHE BOOL "" FORCE)
+set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
+set(NO_TESTS ON CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(NO_MEDIA OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(libdatachannel
+    GIT_REPOSITORY https://github.com/paullouisageneau/libdatachannel.git
+    GIT_TAG v0.22.5
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES "deps/libjuice" "deps/libsrtp" "deps/plog" "deps/usrsctp"
+)
+FetchContent_MakeAvailable(libdatachannel)
 
 add_library(vr_core STATIC
     src/target_selector.cpp
     src/diagnostics.cpp
     src/wgc_capture.cpp
+    src/frame_readback.cpp
     src/preview_window.cpp
     src/h264_encoder.cpp
     src/webrtc_sender.cpp
@@ -20,6 +39,7 @@ target_include_directories(vr_core PUBLIC
 )
 
 target_link_libraries(vr_core PUBLIC
+    LibDataChannel::LibDataChannelStatic
     d3d11
     dxgi
     dwmapi
@@ -50,7 +70,7 @@ add_test(NAME RingBufferTest COMMAND test_ring_buffer)
 
 add_executable(test_encoder_and_rtp tests/test_encoder_and_rtp.cpp)
 target_link_libraries(test_encoder_and_rtp PRIVATE vr_core)
-add_test(NAME EncoderAndRtpTest COMMAND test_encoder_and_rtp)
+add_test(NAME WebRtcEncoderLoopbackTest COMMAND test_encoder_and_rtp)
 
 add_executable(test_usb_protocol tests/test_usb_protocol.cpp)
 target_link_libraries(test_usb_protocol PRIVATE vr_core)

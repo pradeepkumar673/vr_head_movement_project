@@ -1,6 +1,9 @@
 # Build outputs
 windows-client/build/
+windows-client/build-debug/
+windows-client/build-release/
 windows-client/out/
+windows-client/third_party/
 dist/
 *.exe
 *.obj

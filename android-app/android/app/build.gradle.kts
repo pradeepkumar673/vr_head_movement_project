@@ -4,6 +4,12 @@ plugins {
     id("com.facebook.react")
 }
 
+react {
+    autolinkLibrariesWithApp()
+    // Bundle JS inside debug APK so standalone APK launches without needing Metro dev server
+    debuggableVariants = listOf()
+}
+
 android {
     namespace = "com.vrheadmovement"
     compileSdk = 35
@@ -24,6 +30,9 @@ android {
         jvmTarget = "17"
     }
     buildTypes {
+        debug {
+            // Embed JS bundle in debug APK too so standalone debug APK launches without Metro server
+        }
         release {
             isMinifyEnabled = false
         }
@@ -33,5 +42,6 @@ android {
 dependencies {
     implementation("com.facebook.react:react-android")
     implementation("com.facebook.react:hermes-android")
+    implementation("io.github.webrtc-sdk:android:125.6422.07")
     testImplementation("junit:junit:4.13.2")
 }

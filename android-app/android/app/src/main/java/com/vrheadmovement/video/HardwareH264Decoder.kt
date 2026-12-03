@@ -18,6 +18,8 @@ class HardwareH264Decoder {
         private set
     var decodedFrames: Long = 0
         private set
+    @Volatile var lastError: String? = null
+        private set
 
     fun selectBestH264Decoder(): DecoderSelection? {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
@@ -44,7 +46,12 @@ class HardwareH264Decoder {
 
     fun start(width: Int, height: Int, surface: Surface?): Boolean {
         stop()
-        val chosen = selectBestH264Decoder() ?: return false
+        lastError = null
+        val chosen = selectBestH264Decoder()
+        if (chosen == null) {
+            lastError = "No H.264 MediaCodec decoder available on device"
+            return false
+        }
         selection = chosen
         return try {
             val mc = MediaCodec.createByCodecName(chosen.name)
@@ -56,20 +63,25 @@ class HardwareH264Decoder {
             mc.start()
             codec = mc
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastError = "MediaCodec start failed: ${e.message}"
             stop()
             false
         }
     }
 
-    fun queueAnnexBNal(nal: ByteArray, ptsUs: Long) {
-        val mc = codec ?: return
-        try {
+    fun queueAnnexBNal(nal: ByteArray, ptsUs: Long): Boolean {
+        val mc = codec ?: return false
+        return try {
             val inIdx = mc.dequeueInputBuffer(5000)
             if (inIdx >= 0) {
-                val buf = mc.getInputBuffer(inIdx)
-                buf?.clear()
-                buf?.put(nal)
+                val buf = mc.getInputBuffer(inIdx) ?: return false
+                if (nal.size > buf.capacity()) {
+                    lastError = "NAL size (${nal.size}) exceeds MediaCodec input buffer (${buf.capacity()})"
+                    return false
+                }
+                buf.clear()
+                buf.put(nal)
                 mc.queueInputBuffer(inIdx, 0, nal.size, ptsUs, 0)
             }
             val info = MediaCodec.BufferInfo()
@@ -79,8 +91,10 @@ class HardwareH264Decoder {
                 decodedFrames++
                 outIdx = mc.dequeueOutputBuffer(info, 0)
             }
-        } catch (_: Exception) {
-            // Handled on lifecycle/reconnect
+            true
+        } catch (e: Exception) {
+            lastError = "MediaCodec decode error: ${e.message}"
+            false
         }
     }
 

@@ -2,6 +2,7 @@
 #include "vr/h264_encoder.hpp"
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -12,60 +13,77 @@ namespace vr {
 enum class StreamConnectionState {
     Disconnected,
     WaitingForPeer,
+    Connecting,
     Connected,
-    Reconnecting
+    Reconnecting,
+    Failed
 };
 
 struct StreamStats {
     StreamConnectionState state = StreamConnectionState::Disconnected;
     std::string peerIp;
-    uint16_t peerRtpPort = 0;
-    uint64_t packetsSent = 0;
+    uint64_t framesSent = 0;
     uint64_t bytesSent = 0;
     uint64_t droppedFrames = 0;
-    double bitrateMbps = 0.0;
     double encodeLatencyMs = 0.0;
+    std::string lastError;
 };
 
-// Local-only WebRTC-compatible signaling (HTTP SDP/ICE over private LAN/hotspot) + RFC 6184 RTP H.264 sender.
+// Real WebRTC H.264 video sender backed by libdatachannel (ICE + DTLS + SRTP + RTCP).
+// Enforces local-only private/loopback signaling and per-session pairing token lock.
 class WebRtcSender {
 public:
-    WebRtcSender() = default;
+    WebRtcSender();
     ~WebRtcSender();
 
-    // Starts local signaling server on signalingPort (private-network only) and opens UDP RTP socket.
-    bool Start(uint16_t signalingPort = 8088);
+    // Starts local HTTP SDP signaling server. bindIp="0.0.0.0" or specific private interface IP.
+    // If pairingToken is empty, generates a random 8-char per-session token.
+    bool Start(uint16_t signalingPort = 8088, const std::string& bindIp = "0.0.0.0", const std::string& pairingToken = "");
     void Stop();
 
-    // Manually set peer endpoint (also updated automatically when peer POSTs /offer or /pair).
-    bool SetPeerEndpoint(const std::string& ip, uint16_t rtpPort);
+    std::string PairingToken() const;
+    uint16_t SignalingPort() const { return sigPort_; }
 
-    // Packetizes Annex-B H.264 NALUs into RFC 6184 RTP packets and sends to peer.
+    // Sends encoded H.264 Annex-B NALUs over the active WebRTC SRTP video track.
     bool SendH264Packet(const EncodedPacket& pkt);
 
+    // Unpairs active peer so another authorized client can connect.
+    void Unpair();
+
     static bool IsPrivateOrLoopbackIpv4(const std::string& ip);
+    static bool ExtractH264ParameterSets(const std::vector<uint8_t>& annexB,
+                                         std::vector<uint8_t>& outSps,
+                                         std::vector<uint8_t>& outPps,
+                                         bool& outHasIdr);
     StreamStats GetStats() const;
 
 private:
+    struct Impl;
     void SignalingLoop();
-    bool SendRtpFragment(const uint8_t* payload, size_t len, uint32_t rtpTimestamp, bool marker);
+    bool HandleOffer(const std::string& clientIp, const std::string& offerSdp, std::string& outAnswerJson);
+    std::string BuildHttpResponse(int status, const std::string& statusText, const std::string& jsonBody);
 
+    std::unique_ptr<Impl> impl_;
     std::atomic<bool> running_{ false };
     std::atomic<StreamConnectionState> state_{ StreamConnectionState::Disconnected };
     std::thread sigThread_;
     uintptr_t listenSock_ = ~0ULL;
-    uintptr_t rtpSock_ = ~0ULL;
+
+    uint16_t sigPort_ = 8088;
+    std::string bindIp_ = "0.0.0.0";
+    std::string pairingToken_;
 
     mutable std::mutex peerMu_;
-    std::string peerIp_;
-    uint16_t peerPort_ = 0;
-    uint16_t sigPort_ = 8088;
+    std::string pairedIp_;
+    std::string lastError_;
 
-    uint16_t rtpSeq_ = 0;
-    uint32_t ssrc_ = 0x56523031; // "VR01"
-    std::atomic<uint64_t> packetsSent_{ 0 };
+    std::vector<uint8_t> cachedSps_;
+    std::vector<uint8_t> cachedPps_;
+
+    std::atomic<uint64_t> framesSent_{ 0 };
     std::atomic<uint64_t> bytesSent_{ 0 };
     std::atomic<uint64_t> droppedFrames_{ 0 };
+    double lastEncodeMs_ = 0.0;
 };
 
 } // namespace vr

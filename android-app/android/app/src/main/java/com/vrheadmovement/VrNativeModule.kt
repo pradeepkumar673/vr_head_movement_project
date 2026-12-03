@@ -2,24 +2,26 @@ package com.vrheadmovement
 
 import android.content.Context
 import android.content.pm.ActivityInfo
-import android.hardware.Sensor
-import android.hardware.SensorManager
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import com.vrheadmovement.render.HeadsetRenderBridge
+import com.vrheadmovement.render.OpticalParams
 import com.vrheadmovement.tracking.HeadSensorTracker
 import com.vrheadmovement.tracking.TrackingConfig
 import com.vrheadmovement.usb.UsbTrackingServer
-import com.vrheadmovement.video.LocalStreamClient
+import com.vrheadmovement.video.WebRtcVideoClient
+import java.net.Inet4Address
+import java.net.NetworkInterface
 
 class VrNativeModule(private val reactCtx: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactCtx) {
 
     private val prefs = reactCtx.getSharedPreferences("vr_settings", Context.MODE_PRIVATE)
-    private val streamClient = LocalStreamClient()
+    private val webrtcClient = WebRtcVideoClient(reactCtx)
     private val usbServer = UsbTrackingServer(27183)
     private val sensorTracker = HeadSensorTracker(reactCtx) { sample ->
         usbServer.sendOrientation(
@@ -35,22 +37,46 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
 
     override fun getName(): String = "VrNativeModule"
 
+    private fun detectLocalPrivateIpv4(): String? {
+        return try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()?.toList() ?: return null
+            var fallback: String? = null
+            for (iface in ifaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                for (addr in iface.inetAddresses.toList()) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        val name = iface.name.lowercase()
+                        if (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan")) {
+                            return ip
+                        }
+                        if (fallback == null) fallback = ip
+                    }
+                }
+            }
+            fallback
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     @ReactMethod
     fun getHardwareStatus(promise: Promise) {
-        val sensorMgr = reactCtx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val hasRotVec = sensorMgr?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null
-        val hasGyro = sensorMgr?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+        val detectedMode = sensorTracker.detectSensorMode()
+        val dec = webrtcClient.decoderInfo
+        val err = webrtcClient.lastError ?: lastError
+        val localIp = detectLocalPrivateIpv4()
 
-        val dec = streamClient.decoder.selection
-        val err = streamClient.lastError ?: lastError
         val map = Arguments.createMap().apply {
-            putNull("hotspotIp")
+            if (localIp != null) putString("hotspotIp", localIp) else putNull("hotspotIp")
             putBoolean("usbConnected", usbServer.isClientConnected)
             putString("usbMode", if (usbServer.isClientConnected) "ADB_SOCKET" else "NONE")
-            putString("streamState", streamClient.streamState)
+            putString("streamState", webrtcClient.streamState)
             if (dec != null) putString("decoderName", dec.name) else putNull("decoderName")
             putBoolean("isHardwareDecoder", dec?.isHardware == true)
-            putBoolean("sensorAvailable", hasRotVec || hasGyro)
+            putBoolean("sensorAvailable", detectedMode != "UNAVAILABLE")
+            putString("sensorMode", detectedMode)
+            putBoolean("trackingActive", sensorTracker.trackingActive)
             if (err != null) putString("lastError", err) else putNull("lastError")
         }
         promise.resolve(map)
@@ -71,7 +97,14 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
             invertRoll = settings.hasKey("invertRoll") && settings.getBoolean("invertRoll")
         )
         usbServer.start()
-        promise.resolve(sensorTracker.start())
+        val started = sensorTracker.start()
+        if (!started) {
+            lastError = "No orientation sensor (RotationVector or Gyroscope) available on device"
+            usbServer.stop()
+        } else {
+            lastError = null
+        }
+        promise.resolve(started)
     }
 
     @ReactMethod
@@ -88,18 +121,35 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun startVideoStream(pcHostIp: String, signalingPort: Int, rtpPort: Int, promise: Promise) {
-        promise.resolve(streamClient.start(pcHostIp, signalingPort, rtpPort))
+    fun startVideoStream(pcHostIp: String, signalingPort: Int, pairingToken: String, promise: Promise) {
+        promise.resolve(webrtcClient.start(pcHostIp, signalingPort, pairingToken))
+    }
+
+    @ReactMethod
+    fun unpairVideoStream(pcHostIp: String, signalingPort: Int, pairingToken: String, promise: Promise) {
+        webrtcClient.unpair(pcHostIp, signalingPort, pairingToken)
+        promise.resolve(null)
     }
 
     @ReactMethod
     fun stopVideoStream(promise: Promise) {
-        streamClient.stop()
+        webrtcClient.stop()
         promise.resolve(null)
     }
 
     @ReactMethod
     fun updateLensSettings(settings: ReadableMap, promise: Promise) {
+        val cur = HeadsetRenderBridge.opticalParams
+        val next = OpticalParams(
+            k1 = if (settings.hasKey("k1")) settings.getDouble("k1").toFloat() else cur.k1,
+            k2 = if (settings.hasKey("k2")) settings.getDouble("k2").toFloat() else cur.k2,
+            scale = if (settings.hasKey("scale")) settings.getDouble("scale").toFloat() else cur.scale,
+            brightness = if (settings.hasKey("brightness")) settings.getDouble("brightness").toFloat() else cur.brightness,
+            cropPercent = if (settings.hasKey("cropPercent")) settings.getDouble("cropPercent").toFloat() else cur.cropPercent,
+            ipdOffsetPx = if (settings.hasKey("ipdOffsetPx")) settings.getDouble("ipdOffsetPx").toFloat() else cur.ipdOffsetPx,
+            showTestGrid = if (settings.hasKey("showTestGrid")) settings.getBoolean("showTestGrid") else cur.showTestGrid
+        )
+        HeadsetRenderBridge.updateOpticalParams(next)
         promise.resolve(null)
     }
 

@@ -101,7 +101,7 @@ class DuplicatedMonoRenderer(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(programId)
 
-        val p = params
+        val p = HeadsetRenderBridge.opticalParams
         GLES20.glUniform1f(uK1Loc, p.k1)
         GLES20.glUniform1f(uK2Loc, p.k2)
         GLES20.glUniform1f(uScaleLoc, p.scale)

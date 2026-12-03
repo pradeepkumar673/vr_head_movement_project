@@ -1,15 +1,17 @@
 import { NativeModules, Platform } from 'react-native';
 
-export type SubsystemState = 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'ERROR';
+export type SubsystemState = 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'ERROR';
 
 export interface HardwareStatus {
   hotspotIp: string | null;
   usbConnected: boolean;
-  usbMode: 'ADB_SOCKET' | 'AOA' | 'NONE';
+  usbMode: 'ADB_SOCKET' | 'NONE';
   streamState: SubsystemState;
   decoderName: string | null;
   isHardwareDecoder: boolean;
   sensorAvailable: boolean;
+  sensorMode: 'ROTATION_VECTOR' | 'GAME_ROTATION_VECTOR' | 'GYROSCOPE_FALLBACK' | 'UNAVAILABLE';
+  trackingActive: boolean;
   lastError: string | null;
 }
 
@@ -18,7 +20,7 @@ export interface TrackingSettings {
   yawSensitivity: number;   // 0.5 - 3.0, step 0.1
   pitchSensitivity: number; // 0.5 - 3.0, step 0.1
   rollSensitivity: number;  // 0.5 - 3.0, step 0.1
-  deadZoneDeg: number;
+  deadZoneDeg: number;      // 0.0 - 5.0
   smoothingAlpha: number;   // 0.0 - 0.95
   invertYaw: boolean;
   invertPitch: boolean;
@@ -32,6 +34,7 @@ export interface LensSettings {
   k2: number;
   brightness: number;
   cropPercent: number;
+  showTestGrid: boolean;
 }
 
 export interface VrNativeModuleSpec {
@@ -39,7 +42,8 @@ export interface VrNativeModuleSpec {
   startTracking(settings: TrackingSettings): Promise<boolean>;
   stopTracking(): Promise<void>;
   recenterOrientation(): Promise<void>;
-  startVideoStream(pcHostIp: string, signalingPort: number, rtpPort: number): Promise<boolean>;
+  startVideoStream(pcHostIp: string, signalingPort: number, pairingToken: string): Promise<boolean>;
+  unpairVideoStream(pcHostIp: string, signalingPort: number, pairingToken: string): Promise<void>;
   stopVideoStream(): Promise<void>;
   updateLensSettings(settings: LensSettings): Promise<void>;
   setImmersiveLandscape(enabled: boolean): Promise<void>;
@@ -66,6 +70,8 @@ export function createDisconnectedStatus(reason = 'Native Android module unavail
     decoderName: null,
     isHardwareDecoder: false,
     sensorAvailable: false,
+    sensorMode: 'UNAVAILABLE',
+    trackingActive: false,
     lastError: reason,
   };
 }

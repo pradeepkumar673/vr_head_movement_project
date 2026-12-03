@@ -3,7 +3,7 @@ import { LensSettings, TrackingSettings, VrNativeModuleSpec } from '../native/Vr
 export interface AppSettings {
   pcHostIp: string;
   signalingPort: number;
-  rtpPort: number;
+  pairingToken: string;
   usbSocketPort: number;
   tracking: TrackingSettings;
   lens: LensSettings;
@@ -12,7 +12,7 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   pcHostIp: '192.168.43.100',
   signalingPort: 8088,
-  rtpPort: 5004,
+  pairingToken: '',
   usbSocketPort: 27183,
   tracking: {
     mode: 'DIRECT_1_TO_1',
@@ -32,6 +32,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     k2: 0.14,
     brightness: 1.0,
     cropPercent: 0,
+    showTestGrid: false,
   },
 };
 
@@ -40,11 +41,22 @@ export function clampSensitivity(val: number): number {
   return Math.min(3.0, Math.max(0.5, stepped));
 }
 
+export function clampRange(val: number, min: number, max: number, step = 0.1): number {
+  const rounded = Math.round(val / step) * step;
+  return Number(Math.min(max, Math.max(min, rounded)).toFixed(2));
+}
+
 export function sanitizeSettings(raw: Partial<AppSettings>): AppSettings {
+  const sigPort =
+    typeof raw.signalingPort === 'number' && Number.isInteger(raw.signalingPort) &&
+    raw.signalingPort >= 1024 && raw.signalingPort <= 65535
+      ? raw.signalingPort
+      : DEFAULT_SETTINGS.signalingPort;
+
   return {
     pcHostIp: typeof raw.pcHostIp === 'string' && raw.pcHostIp.trim() ? raw.pcHostIp.trim() : DEFAULT_SETTINGS.pcHostIp,
-    signalingPort: Number.isInteger(raw.signalingPort) ? raw.signalingPort! : DEFAULT_SETTINGS.signalingPort,
-    rtpPort: Number.isInteger(raw.rtpPort) ? raw.rtpPort! : DEFAULT_SETTINGS.rtpPort,
+    signalingPort: sigPort,
+    pairingToken: typeof raw.pairingToken === 'string' ? raw.pairingToken.trim().toUpperCase() : '',
     usbSocketPort: Number.isInteger(raw.usbSocketPort) ? raw.usbSocketPort! : DEFAULT_SETTINGS.usbSocketPort,
     tracking: {
       ...DEFAULT_SETTINGS.tracking,
@@ -52,10 +64,19 @@ export function sanitizeSettings(raw: Partial<AppSettings>): AppSettings {
       yawSensitivity: clampSensitivity(raw.tracking?.yawSensitivity ?? DEFAULT_SETTINGS.tracking.yawSensitivity),
       pitchSensitivity: clampSensitivity(raw.tracking?.pitchSensitivity ?? DEFAULT_SETTINGS.tracking.pitchSensitivity),
       rollSensitivity: clampSensitivity(raw.tracking?.rollSensitivity ?? DEFAULT_SETTINGS.tracking.rollSensitivity),
+      deadZoneDeg: clampRange(raw.tracking?.deadZoneDeg ?? DEFAULT_SETTINGS.tracking.deadZoneDeg, 0.0, 5.0, 0.1),
+      smoothingAlpha: clampRange(raw.tracking?.smoothingAlpha ?? DEFAULT_SETTINGS.tracking.smoothingAlpha, 0.0, 0.95, 0.05),
     },
     lens: {
       ...DEFAULT_SETTINGS.lens,
       ...(raw.lens ?? {}),
+      ipdOffsetPx: clampRange(raw.lens?.ipdOffsetPx ?? DEFAULT_SETTINGS.lens.ipdOffsetPx, -120, 120, 4),
+      scale: clampRange(raw.lens?.scale ?? DEFAULT_SETTINGS.lens.scale, 0.5, 1.5, 0.05),
+      k1: clampRange(raw.lens?.k1 ?? DEFAULT_SETTINGS.lens.k1, 0.0, 0.8, 0.02),
+      k2: clampRange(raw.lens?.k2 ?? DEFAULT_SETTINGS.lens.k2, 0.0, 0.8, 0.02),
+      brightness: clampRange(raw.lens?.brightness ?? DEFAULT_SETTINGS.lens.brightness, 0.4, 1.5, 0.05),
+      cropPercent: clampRange(raw.lens?.cropPercent ?? DEFAULT_SETTINGS.lens.cropPercent, 0, 20, 1),
+      showTestGrid: Boolean(raw.lens?.showTestGrid ?? DEFAULT_SETTINGS.lens.showTestGrid),
     },
   };
 }

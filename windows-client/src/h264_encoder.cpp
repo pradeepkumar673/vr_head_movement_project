@@ -12,12 +12,18 @@
 
 #include <chrono>
 #include <cstring>
+#include <thread>
 
 using Microsoft::WRL::ComPtr;
 
 namespace vr {
 
 namespace {
+
+bool EnsureMediaFoundationStarted() {
+    static bool started = (MFStartup(MF_VERSION) == S_OK);
+    return started;
+}
 
 std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
@@ -92,7 +98,7 @@ EncoderProbeResult H264Encoder::ProbeCapabilities() {
         FreeLibrary(nvenc);
     }
 
-    if (SUCCEEDED(MFStartup(MF_VERSION))) {
+    if (EnsureMediaFoundationStarted()) {
         MFT_REGISTER_TYPE_INFO outType = { MFMediaType_Video, MFVideoFormat_H264 };
         IMFActivate** acts = nullptr;
         UINT32 count = 0;
@@ -125,7 +131,6 @@ EncoderProbeResult H264Encoder::ProbeCapabilities() {
             }
             CoTaskMemFree(acts);
         }
-        MFShutdown();
     }
     return res;
 }
@@ -136,14 +141,14 @@ bool H264Encoder::Initialize(const EncoderConfig& cfg) {
     impl_ = new Impl();
 
     HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    impl_->comStarted = SUCCEEDED(comHr);
+    impl_->comStarted = (comHr == S_OK);
 
-    if (FAILED(MFStartup(MF_VERSION))) {
+    if (!EnsureMediaFoundationStarted()) {
         LogError("H264Encoder", "MFStartup failed");
         Shutdown();
         return false;
     }
-    impl_->mfStarted = true;
+    impl_->mfStarted = false; // managed process-wide by EnsureMediaFoundationStarted()
 
     MFT_REGISTER_TYPE_INFO outType = { MFMediaType_Video, MFVideoFormat_H264 };
     auto tryActivateList = [&](DWORD flags, EncoderBackend candidateBackend) -> bool {
@@ -391,10 +396,21 @@ bool H264Encoder::EncodeBGRA(const uint8_t* bgra, uint32_t strideBytes, int64_t 
 
 void H264Encoder::Shutdown() {
     if (impl_) {
-        impl_->eventGen.Reset();
+        bool wasAsync = impl_->isAsync;
         if (impl_->mft) {
+            impl_->mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             impl_->mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            ComPtr<IMFShutdown> mfShutdown;
+            if (SUCCEEDED(impl_->mft.As(&mfShutdown))) {
+                mfShutdown->Shutdown();
+            }
+            impl_->eventGen.Reset();
             impl_->mft.Reset();
+        } else {
+            impl_->eventGen.Reset();
+        }
+        if (wasAsync) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
         if (impl_->mfStarted) {
             MFShutdown();

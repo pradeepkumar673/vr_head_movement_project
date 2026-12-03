@@ -26,8 +26,8 @@ int main() {
     auto memBefore = diag.Sample().processWorkingSetMiB;
     for (int cycle = 0; cycle < 3; ++cycle) {
         vr::WebRtcSender sender;
-        CHECK(sender.Start(static_cast<uint16_t>(18100 + cycle)));
-        CHECK(sender.SetPeerEndpoint("127.0.0.1", 15100));
+        CHECK(sender.Start(static_cast<uint16_t>(18100 + cycle), "127.0.0.1", "TOK12345"));
+        CHECK(sender.PairingToken() == "TOK12345");
         sender.Stop();
     }
 

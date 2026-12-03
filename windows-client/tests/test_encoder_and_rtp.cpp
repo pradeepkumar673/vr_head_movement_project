@@ -1,60 +1,202 @@
 #include "vr/h264_encoder.hpp"
 #include "vr/webrtc_sender.hpp"
 
+#include <rtc/rtc.hpp>
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <iostream>
+#include <mutex>
+#include <sstream>
+#include <thread>
 #include <vector>
 
 #pragma comment(lib, "ws2_32.lib")
 
 #define CHECK(cond) do { if (!(cond)) { std::cerr << "CHECK FAILED: " #cond " at line " << __LINE__ << "\n"; return 1; } } while(0)
 
+static std::string HttpPostLocal(uint16_t port, const std::string& path, const std::string& token, const std::string& body) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return {};
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(port);
+    if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        closesocket(s);
+        return {};
+    }
+    std::ostringstream req;
+    req << "POST " << path << " HTTP/1.1\r\n"
+        << "Host: 127.0.0.1:" << port << "\r\n";
+    if (!token.empty()) req << "X-VR-Token: " << token << "\r\n";
+    req << "Content-Type: application/json\r\n"
+        << "Content-Length: " << body.size() << "\r\n"
+        << "Connection: close\r\n\r\n" << body;
+    std::string reqStr = req.str();
+    send(s, reqStr.data(), static_cast<int>(reqStr.size()), 0);
+
+    std::string resp;
+    char buf[4096]{};
+    int n = 0;
+    while ((n = recv(s, buf, sizeof(buf), 0)) > 0) {
+        resp.append(buf, n);
+    }
+    closesocket(s);
+    return resp;
+}
+
+static std::string JsonUnescape(const std::string& in) {
+    std::string out;
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '\\' && i + 1 < in.size()) {
+            char c = in[++i];
+            if (c == 'n') out += '\n';
+            else if (c == 'r') out += '\r';
+            else if (c == 't') out += '\t';
+            else out += c;
+        } else {
+            out += in[i];
+        }
+    }
+    return out;
+}
+
+static std::string ExtractAnswerSdp(const std::string& httpResp) {
+    auto pos = httpResp.find("\"sdp\":\"");
+    if (pos == std::string::npos) return {};
+    pos += 7;
+    std::string raw;
+    for (size_t i = pos; i < httpResp.size(); ++i) {
+        if (httpResp[i] == '\\' && i + 1 < httpResp.size()) {
+            raw += httpResp[i];
+            raw += httpResp[++i];
+        } else if (httpResp[i] == '"') {
+            break;
+        } else {
+            raw += httpResp[i];
+        }
+    }
+    return JsonUnescape(raw);
+}
+
 int main() {
     std::cout << std::unitbuf;
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    // 1. Private IP & H.264 SPS/PPS parameter set checks
     CHECK(vr::WebRtcSender::IsPrivateOrLoopbackIpv4("127.0.0.1"));
     CHECK(vr::WebRtcSender::IsPrivateOrLoopbackIpv4("192.168.43.1"));
     CHECK(vr::WebRtcSender::IsPrivateOrLoopbackIpv4("10.0.0.5"));
     CHECK(!vr::WebRtcSender::IsPrivateOrLoopbackIpv4("8.8.8.8"));
     CHECK(!vr::WebRtcSender::IsPrivateOrLoopbackIpv4("1.1.1.1"));
 
-    auto probe = vr::H264Encoder::ProbeCapabilities();
-    std::cout << "NVENC DLL: " << (probe.nvencDllPresent ? "YES" : "NO")
-              << " (" << probe.nvencMaxApiMajor << "." << probe.nvencMaxApiMinor << ")\n";
-    std::cout << "HW H264 MFTs: " << probe.hwMftNames.size()
-              << ", SW/Sync/Async H264 MFTs: " << probe.swMftNames.size() << "\n";
+    {
+        std::vector<uint8_t> sample = {
+            0,0,0,1, 0x67, 0x42, 0x00, 0x1F,
+            0,0,0,1, 0x68, 0xCE, 0x3C, 0x80,
+            0,0,0,1, 0x65, 0x88, 0x84
+        };
+        std::vector<uint8_t> sps, pps;
+        bool hasIdr = false;
+        CHECK(vr::WebRtcSender::ExtractH264ParameterSets(sample, sps, pps, hasIdr));
+        CHECK(sps.size() == 8 && pps.size() == 8 && hasIdr);
+    }
 
+    // 2. Encoder probe + initialization
     vr::H264Encoder encoder;
-    vr::EncoderConfig ecfg;
-    ecfg.width = 640;
-    ecfg.height = 360;
-    ecfg.fps = 30;
-    ecfg.bitrateBps = 2'000'000;
+    vr::EncoderConfig ecfg{ 640, 360, 30, 2'000'000, true };
     CHECK(encoder.Initialize(ecfg));
     std::cout << "Initialized encoder: " << encoder.ActiveBackendName() << "\n";
 
-    WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
-    SOCKET rxSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    CHECK(rxSock != INVALID_SOCKET);
-    sockaddr_in rxAddr{};
-    rxAddr.sin_family = AF_INET;
-    rxAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    rxAddr.sin_port = htons(15004);
-    CHECK(bind(rxSock, reinterpret_cast<sockaddr*>(&rxAddr), sizeof(rxAddr)) == 0);
-    DWORD timeoutMs = 50;
-    setsockopt(rxSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
-
+    // 3. Start real WebRTC sender with pairing token
     vr::WebRtcSender sender;
-    CHECK(sender.Start(18088));
-    CHECK(!sender.SetPeerEndpoint("8.8.8.8", 5004));
-    CHECK(sender.SetPeerEndpoint("127.0.0.1", 15004));
+    CHECK(sender.Start(18088, "127.0.0.1", "TEST1234"));
 
+    // Reject unauthorized token
+    std::string unauthResp = HttpPostLocal(18088, "/offer", "WRONG", "{\"sdp\":\"v=0\"}");
+    CHECK(unauthResp.find("401 Unauthorized") != std::string::npos);
+
+    // 4. Real WebRTC receiver PeerConnection (libdatachannel) over loopback ICE + DTLS + SRTP
+    rtc::Configuration rxCfg;
+    rxCfg.iceServers.clear();
+    auto rxPc = std::make_shared<rtc::PeerConnection>(rxCfg);
+
+    std::mutex mu;
+    std::condition_variable cv;
+    bool gatherDone = false;
+    bool connected = false;
+    std::atomic<int> srtpPacketsReceived{ 0 };
+    std::atomic<size_t> srtpBytesReceived{ 0 };
+
+    rxPc->onGatheringStateChange([&](rtc::PeerConnection::GatheringState gs) {
+        if (gs == rtc::PeerConnection::GatheringState::Complete) {
+            std::lock_guard<std::mutex> lk(mu);
+            gatherDone = true;
+            cv.notify_all();
+        }
+    });
+    rxPc->onStateChange([&](rtc::PeerConnection::State st) {
+        if (st == rtc::PeerConnection::State::Connected) {
+            std::lock_guard<std::mutex> lk(mu);
+            connected = true;
+            cv.notify_all();
+        }
+    });
+
+    rtc::Description::Video rxMedia("video", rtc::Description::Direction::RecvOnly);
+    rxMedia.addH264Codec(96);
+    auto rxTrack = rxPc->addTrack(rxMedia);
+    rxTrack->onMessage([&](rtc::binary msg) {
+        srtpPacketsReceived.fetch_add(1);
+        srtpBytesReceived.fetch_add(msg.size());
+    }, nullptr);
+
+    rxPc->setLocalDescription(rtc::Description::Type::Offer);
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        CHECK(cv.wait_for(lk, std::chrono::seconds(4), [&]() { return gatherDone; }));
+    }
+
+    auto offerDesc = rxPc->localDescription();
+    CHECK(offerDesc.has_value());
+    std::string offerSdp = std::string(*offerDesc);
+
+    // Escape offer SDP into JSON
+    std::string escSdp;
+    for (char c : offerSdp) {
+        if (c == '\r') escSdp += "\\r";
+        else if (c == '\n') escSdp += "\\n";
+        else if (c == '"') escSdp += "\\\"";
+        else if (c == '\\') escSdp += "\\\\";
+        else escSdp += c;
+    }
+    std::string httpResp = HttpPostLocal(18088, "/offer", "TEST1234", "{\"type\":\"offer\",\"sdp\":\"" + escSdp + "\"}");
+    CHECK(httpResp.find("200 OK") != std::string::npos);
+
+    std::string answerSdp = ExtractAnswerSdp(httpResp);
+    CHECK(!answerSdp.empty());
+    rxPc->setRemoteDescription(rtc::Description(answerSdp, rtc::Description::Type::Answer));
+
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        CHECK(cv.wait_for(lk, std::chrono::seconds(10), [&]() { return connected; }));
+    }
+    std::cout << "Real WebRTC ICE/DTLS/SRTP connected over loopback!\n";
+
+    // Test /unpair with wrong token (401) and valid token (200)
+    std::string unpairFail = HttpPostLocal(18088, "/unpair", "BADTOKEN", "{}");
+    CHECK(unpairFail.find("401 Unauthorized") != std::string::npos);
+
+    // Wait briefly for SRTP video track open
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+    // 5. Encode 25 moving H.264 frames and send via real WebRTC SRTP track
     std::vector<uint8_t> bgra(ecfg.width * ecfg.height * 4, 0);
-    size_t totalAnnexBBytes = 0;
-    int rtpReceived = 0;
-
-    for (int f = 0; f < 20; ++f) {
+    for (int f = 0; f < 25; ++f) {
         for (uint32_t y = 0; y < ecfg.height; ++y) {
             for (uint32_t x = 0; x < ecfg.width; ++x) {
                 size_t idx = (y * ecfg.width + x) * 4;
@@ -68,31 +210,25 @@ int main() {
         vr::EncodedPacket pkt;
         CHECK(encoder.EncodeBGRA(bgra.data(), ecfg.width * 4, f * 33333LL, pkt));
         if (!pkt.annexBData.empty()) {
-            totalAnnexBBytes += pkt.annexBData.size();
-            CHECK(sender.SendH264Packet(pkt));
+            sender.SendH264Packet(pkt);
         }
-
-        uint8_t rxBuf[1600]{};
-        int n = recv(rxSock, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0);
-        while (n > 12) {
-            CHECK((rxBuf[1] & 0x7F) == 96);
-            ++rtpReceived;
-            n = recv(rxSock, reinterpret_cast<char*>(rxBuf), sizeof(rxBuf), 0);
-        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
 
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
     auto st = sender.GetStats();
-    std::cout << "Encoded bytes=" << totalAnnexBBytes
-              << ", RTP sent=" << st.packetsSent
-              << ", RTP received=" << rtpReceived
-              << ", lastEncodeMs=" << encoder.LastEncodeLatencyMs() << "\n";
-    CHECK(totalAnnexBBytes > 0);
-    CHECK(st.packetsSent > 0);
-    CHECK(rtpReceived > 0);
+    std::cout << "WebRTC framesSent=" << st.framesSent
+              << ", srtpPacketsReceived=" << srtpPacketsReceived.load()
+              << ", srtpBytesReceived=" << srtpBytesReceived.load() << "\n";
+    CHECK(st.framesSent > 0);
+    CHECK(srtpPacketsReceived.load() > 0);
+    CHECK(srtpBytesReceived.load() > 0);
 
+    rxPc->close();
+    std::string unpairOk = HttpPostLocal(18088, "/unpair", "TEST1234", "{}");
+    CHECK(unpairOk.find("200 OK") != std::string::npos);
     sender.Stop();
     encoder.Shutdown();
-    closesocket(rxSock);
-    std::cout << "test_encoder_and_rtp: ALL PASSED\n";
+    std::cout << "test_webrtc_loopback: ALL PASSED\n";
     return 0;
 }
