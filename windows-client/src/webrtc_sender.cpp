@@ -150,6 +150,7 @@ struct WebRtcSender::Impl {
     std::atomic<uint64_t> bytesSent{ 0 };
     std::atomic<uint64_t> droppedFrames{ 0 };
     std::atomic<uint64_t> skippedNotOpen{ 0 };
+    std::atomic<bool> keyframeNeeded{ false };
 
     void ClosePeer() {
         std::shared_ptr<rtc::PeerConnection> oldPc;
@@ -324,6 +325,11 @@ void WebRtcSender::Unpair() {
     if (running_.load()) impl_->state.store(StreamConnectionState::WaitingForPeer);
 }
 
+bool WebRtcSender::ConsumeKeyframeRequest() {
+    if (!impl_) return false;
+    return impl_->keyframeNeeded.exchange(false);
+}
+
 std::string WebRtcSender::PairingToken() const {
     return pairingToken_;
 }
@@ -426,6 +432,7 @@ bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& o
             std::lock_guard<std::mutex> lock(self->pcMu);
             self->trackOpen = true;
         }
+        self->keyframeNeeded.store(true);
         LogInfo("WebRtcSender", "WebRTC H.264 SRTP video track OPEN");
     });
     track->onClosed([weakImpl]() {

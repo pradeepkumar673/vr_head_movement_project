@@ -113,8 +113,14 @@ int main() {
     CHECK(vr::WebRtcSender::IsPrivateOrLoopbackIpv4("127.0.0.1"));
     CHECK(vr::WebRtcSender::IsPrivateOrLoopbackIpv4("192.168.43.1"));
     CHECK(vr::WebRtcSender::IsPrivateOrLoopbackIpv4("10.0.0.5"));
+    CHECK(vr::WebRtcSender::IsPrivateOrLoopbackIpv4("172.16.0.1"));
+    CHECK(vr::WebRtcSender::IsPrivateOrLoopbackIpv4("172.31.255.254"));
+    CHECK(!vr::WebRtcSender::IsPrivateOrLoopbackIpv4("172.15.255.254"));
+    CHECK(!vr::WebRtcSender::IsPrivateOrLoopbackIpv4("172.32.0.1"));
+    CHECK(!vr::WebRtcSender::IsPrivateOrLoopbackIpv4("192.169.1.1"));
     CHECK(!vr::WebRtcSender::IsPrivateOrLoopbackIpv4("8.8.8.8"));
     CHECK(!vr::WebRtcSender::IsPrivateOrLoopbackIpv4("1.1.1.1"));
+    CHECK(!vr::WebRtcSender::IsPrivateOrLoopbackIpv4("invalid-ip"));
 
     {
         std::vector<uint8_t> sample = {
@@ -175,7 +181,11 @@ int main() {
         CHECK(rTooLarge.find("413 Payload Too Large") != std::string::npos);
     }
 
-    // Reject unauthorized token (proves signaling thread is still healthy!)
+    // Reject unauthorized token (proves signaling thread is still healthy!) & verify /health
+    std::string healthResp = RawTcpExchangeLocal(18088, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    CHECK(healthResp.find("200 OK") != std::string::npos);
+    CHECK(healthResp.find("\"transport\":\"webrtc\"") != std::string::npos);
+
     std::string unauthResp = HttpPostLocal(18088, "/offer", "WRONG", "{\"sdp\":\"v=0\"}");
     CHECK(unauthResp.find("401 Unauthorized") != std::string::npos);
 
@@ -250,12 +260,19 @@ int main() {
     std::string unpairFail = HttpPostLocal(18088, "/unpair", "BADTOKEN", "{}");
     CHECK(unpairFail.find("401 Unauthorized") != std::string::npos);
 
-    // Wait briefly for SRTP video track open
+    // Wait briefly for SRTP video track open and verify keyframe request triggers forced IDR
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(sender.ConsumeKeyframeRequest());
+    CHECK(!sender.ConsumeKeyframeRequest());
+    CHECK(encoder.RequestKeyFrame());
 
     // 5. Encode 25 moving H.264 frames and send via real WebRTC SRTP track
     std::vector<uint8_t> bgra(ecfg.width * ecfg.height * 4, 0);
+    bool sawForcedIdr = false;
     for (int f = 0; f < 25; ++f) {
+        if (f == 12) {
+            CHECK(encoder.RequestKeyFrame());
+        }
         for (uint32_t y = 0; y < ecfg.height; ++y) {
             for (uint32_t x = 0; x < ecfg.width; ++x) {
                 size_t idx = (y * ecfg.width + x) * 4;
@@ -268,11 +285,18 @@ int main() {
         }
         vr::EncodedPacket pkt;
         CHECK(encoder.EncodeBGRA(bgra.data(), ecfg.width * 4, f * 33333LL, pkt));
+        if (f >= 12 && !pkt.annexBData.empty()) {
+            std::vector<uint8_t> ksps, kpps;
+            bool forcedIdr = false;
+            vr::WebRtcSender::ExtractH264ParameterSets(pkt.annexBData, ksps, kpps, forcedIdr);
+            if (forcedIdr) sawForcedIdr = true;
+        }
         if (!pkt.annexBData.empty()) {
             sender.SendH264Packet(pkt);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
+    CHECK(sawForcedIdr);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     auto st = sender.GetStats();
@@ -286,6 +310,55 @@ int main() {
     rxPc->close();
     std::string unpairOk = HttpPostLocal(18088, "/unpair", "TEST1234", "{}");
     CHECK(unpairOk.find("200 OK") != std::string::npos);
+
+    // 6. Verify reconnect after /unpair works cleanly with a new PeerConnection
+    {
+        auto rxPc2 = std::make_shared<rtc::PeerConnection>(rxCfg);
+        std::mutex mu2;
+        std::condition_variable cv2;
+        bool gather2 = false;
+        bool conn2 = false;
+        rxPc2->onGatheringStateChange([&](rtc::PeerConnection::GatheringState gs) {
+            if (gs == rtc::PeerConnection::GatheringState::Complete) {
+                std::lock_guard<std::mutex> lk(mu2);
+                gather2 = true;
+                cv2.notify_all();
+            }
+        });
+        rxPc2->onStateChange([&](rtc::PeerConnection::State st2) {
+            if (st2 == rtc::PeerConnection::State::Connected) {
+                std::lock_guard<std::mutex> lk(mu2);
+                conn2 = true;
+                cv2.notify_all();
+            }
+        });
+        auto rxTrack2 = rxPc2->addTrack(rxMedia);
+        (void)rxTrack2;
+        rxPc2->setLocalDescription(rtc::Description::Type::Offer);
+        {
+            std::unique_lock<std::mutex> lk(mu2);
+            CHECK(cv2.wait_for(lk, std::chrono::seconds(4), [&]() { return gather2; }));
+        }
+        std::string esc2;
+        for (char c : std::string(*rxPc2->localDescription())) {
+            if (c == '\r') esc2 += "\\r";
+            else if (c == '\n') esc2 += "\\n";
+            else if (c == '"') esc2 += "\\\"";
+            else if (c == '\\') esc2 += "\\\\";
+            else esc2 += c;
+        }
+        std::string resp2 = HttpPostLocal(18088, "/offer", "TEST1234", "{\"type\":\"offer\",\"sdp\":\"" + esc2 + "\"}");
+        CHECK(resp2.find("200 OK") != std::string::npos);
+        rxPc2->setRemoteDescription(rtc::Description(ExtractAnswerSdp(resp2), rtc::Description::Type::Answer));
+        {
+            std::unique_lock<std::mutex> lk(mu2);
+            CHECK(cv2.wait_for(lk, std::chrono::seconds(10), [&]() { return conn2; }));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(sender.ConsumeKeyframeRequest());
+        rxPc2->close();
+    }
+
     sender.Stop();
     encoder.Shutdown();
     std::cout << "test_webrtc_loopback: ALL PASSED\n";

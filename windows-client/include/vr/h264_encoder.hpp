@@ -50,6 +50,9 @@ public:
     // Encodes a BGRA32 CPU buffer (or converted from GPU texture) into H.264 Annex-B NALUs.
     bool EncodeBGRA(const uint8_t* bgra, uint32_t strideBytes, int64_t timestampUs, EncodedPacket& outPacket);
 
+    // Requests an immediate IDR keyframe (with SPS/PPS) on the next encoded frame.
+    bool RequestKeyFrame();
+
     EncoderBackend ActiveBackend() const { return backend_; }
     std::string ActiveBackendName() const;
     const EncoderConfig& Config() const { return cfg_; }

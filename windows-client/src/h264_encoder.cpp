@@ -219,6 +219,11 @@ bool H264Encoder::Initialize(const EncoderConfig& cfg) {
                 v.vt = VT_BOOL;
                 v.boolVal = VARIANT_TRUE;
                 codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &v);
+
+                VARIANT gop{};
+                gop.vt = VT_UI4;
+                gop.ulVal = cfg_.fps > 0 ? cfg_.fps : 30;
+                codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
             }
 
             MFT_OUTPUT_STREAM_INFO osi{};
@@ -266,6 +271,16 @@ bool H264Encoder::Initialize(const EncoderConfig& cfg) {
 
     impl_->nv12Scratch.resize(static_cast<size_t>(cfg_.width) * cfg_.height * 3 / 2);
     return true;
+}
+
+bool H264Encoder::RequestKeyFrame() {
+    if (!impl_ || !impl_->mft) return false;
+    ComPtr<ICodecAPI> codecApi;
+    if (FAILED(impl_->mft.As(&codecApi))) return false;
+    VARIANT v{};
+    v.vt = VT_UI4;
+    v.ulVal = 1;
+    return SUCCEEDED(codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &v));
 }
 
 bool H264Encoder::EncodeBGRA(const uint8_t* bgra, uint32_t strideBytes, int64_t timestampUs, EncodedPacket& outPacket) {

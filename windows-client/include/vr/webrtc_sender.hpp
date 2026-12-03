@@ -64,6 +64,9 @@ public:
     // Unpairs active peer so another authorized client can connect.
     void Unpair();
 
+    // Returns true once when a newly opened WebRTC video track requests an immediate IDR keyframe.
+    bool ConsumeKeyframeRequest();
+
     static bool IsPrivateOrLoopbackIpv4(const std::string& ip);
     static bool ExtractH264ParameterSets(const std::vector<uint8_t>& annexB,
                                          std::vector<uint8_t>& outSps,

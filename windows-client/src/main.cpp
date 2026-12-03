@@ -179,6 +179,9 @@ int RunCaptureLoop(const vr::CaptureTarget& target,
                         encW = cpuFrame.width;
                         encH = cpuFrame.height;
                     }
+                    if (sender->ConsumeKeyframeRequest()) {
+                        encoder->RequestKeyFrame();
+                    }
                     vr::EncodedPacket pkt;
                     if (encoder->EncodeBGRA(cpuFrame.bgra.data(), cpuFrame.strideBytes, f->timestampUs, pkt)) {
                         if (!pkt.annexBData.empty()) {
