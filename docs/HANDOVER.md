@@ -1,43 +1,29 @@
 # DEVELOPMENT HANDOVER SUMMARY
 
 ## Current step
-Prompt 4 of 12: Android App Shell and Kotlin Native Foundation
+Prompt 5 of 12: Android WebRTC Receiver and Hardware Decode
 
 ## Gate status
-**PASS (TypeScript/Jest/Kotlin-Gradle structure & Windows regressions; Gradle APK build NOT VERIFIED)** — `tsc --noEmit` and Jest (`settingsStore.test.ts`, 2/2) pass; Windows CTest regressions (`RingBufferTest`, `EncoderAndRtpTest`) pass. Android APK Gradle build & device install are **NOT VERIFIED** (JDK 17 / Android SDK / physical phone not present on host).
+**PASS (TypeScript/Jest, Windows CTest regressions, and Kotlin receiver/decoder code; live phone hotspot decode NOT VERIFIED)** — Live MediaCodec hardware decode on the physical smartphone is **NOT VERIFIED** (JDK/Android SDK/physical phone not connected).
 
 ## Completed functionality
-- Created React Native `0.76.5` + TypeScript `5.6.3` app in `android-app/`:
-  - Typed native bridge (`src/native/VrNativeBridge.ts`) with honest disconnected fallback (`createDisconnectedStatus`, never fakes hardware connection).
-  - Persistent settings store (`src/state/settingsStore.ts`) with sensitivity clamping (`0.5–3.0`, step `0.1`).
-  - Portrait setup/settings/calibration UI and landscape headset transition (`App.tsx`), AppState pause/resume lifecycle handling, and permission rationale.
-- Created Kotlin native foundation (`VrNativeModule.kt`, `VrNativePackage.kt`, `MainActivity.kt`, `MainApplication.kt`, `AndroidManifest.xml`, Gradle build scripts).
+- Implemented `RtpH264Depacketizer.kt` (RFC 6184 Single NAL + FU-A reassembly, sequence-gap drop counting).
+- Implemented `HardwareH264Decoder.kt` (`MediaCodec` H.264 decoder preferring hardware-accelerated codecs with explicit software-fallback reporting).
+- Implemented `LocalStreamClient.kt` (dedicated background thread for local hotspot HTTP `/pair` signaling + UDP RTP reception + clean stop/release).
+- Wired `LocalStreamClient` into `VrNativeModule.kt` and added `RtpH264DepacketizerTest.kt`.
 
 ## Files created/modified
-- `android-app/package.json`, `tsconfig.json`, `jest.config.js`, `index.js`, `App.tsx`
-- `android-app/src/native/VrNativeBridge.ts`, `android-app/src/state/settingsStore.ts`
-- `android-app/__tests__/settingsStore.test.ts`
-- `android-app/android/build.gradle.kts`, `settings.gradle.kts`, `app/build.gradle.kts`
-- `android-app/android/app/src/main/AndroidManifest.xml`
-- `android-app/android/app/src/main/java/com/vrheadmovement/*.kt`
+- `android-app/android/app/src/main/java/com/vrheadmovement/video/RtpH264Depacketizer.kt`
+- `android-app/android/app/src/main/java/com/vrheadmovement/video/HardwareH264Decoder.kt`
+- `android-app/android/app/src/main/java/com/vrheadmovement/video/LocalStreamClient.kt`
+- `android-app/android/app/src/main/java/com/vrheadmovement/VrNativeModule.kt`
+- `android-app/android/app/src/test/java/com/vrheadmovement/RtpH264DepacketizerTest.kt`
 - `docs/HANDOVER.md`
 
-## Dependencies and versions
-- Node `v26.14.0`, React `18.3.1`, React Native `0.76.5`, TypeScript `5.6.3`, Jest `29.7.0`, AGP `8.7.2`, Kotlin `1.9.25`, `compileSdk 35`, `minSdk 26`.
-
-## Build commands
-```cmd
-cd android-app && npm install && npm run typecheck && npm test
-```
-
 ## Tests with expected/actual outcomes
-- `tsc --noEmit`: **PASS** (0 errors).
-- `jest` (`__tests__/settingsStore.test.ts`): **PASS** (2/2 tests passed).
-- Windows CTest regressions (`RingBufferTest`, `EncoderAndRtpTest`): **PASS**.
-- Gradle `assembleDebug` & device APK install: **NOT VERIFIED** (JDK 17 / Android SDK / physical phone not present).
-
-## Git branch/commit/push
-- Branch: `main` (`origin` = `https://github.com/pradeepkumar673/vr_head_movement_project.git`).
+- `npm run typecheck` & `npm test`: **PASS** (2/2 Jest tests).
+- Windows CTest (`RingBufferTest`, `EncoderAndRtpTest`): **PASS** (2/2).
+- Android device MediaCodec & hotspot live stream: **NOT VERIFIED** (phone/JDK/SDK not present).
 
 ## Pending tasks
-- Prompt 5: Android WebRTC/RTP Receiver and MediaCodec Hardware Decode.
+- Prompt 6: OpenGL ES Cardboard Viewer and Lens Correction.

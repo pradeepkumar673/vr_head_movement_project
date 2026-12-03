@@ -10,11 +10,13 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import com.vrheadmovement.video.LocalStreamClient
 
 class VrNativeModule(private val reactCtx: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactCtx) {
 
     private val prefs = reactCtx.getSharedPreferences("vr_settings", Context.MODE_PRIVATE)
+    private val streamClient = LocalStreamClient()
     private var lastError: String? = null
 
     override fun getName(): String = "VrNativeModule"
@@ -25,15 +27,17 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
         val hasRotVec = sensorMgr?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null
         val hasGyro = sensorMgr?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
 
+        val dec = streamClient.decoder.selection
+        val err = streamClient.lastError ?: lastError
         val map = Arguments.createMap().apply {
             putNull("hotspotIp")
             putBoolean("usbConnected", false)
             putString("usbMode", "NONE")
-            putString("streamState", "DISCONNECTED")
-            putNull("decoderName")
-            putBoolean("isHardwareDecoder", false)
+            putString("streamState", streamClient.streamState)
+            if (dec != null) putString("decoderName", dec.name) else putNull("decoderName")
+            putBoolean("isHardwareDecoder", dec?.isHardware == true)
             putBoolean("sensorAvailable", hasRotVec || hasGyro)
-            if (lastError != null) putString("lastError", lastError) else putNull("lastError")
+            if (err != null) putString("lastError", err) else putNull("lastError")
         }
         promise.resolve(map)
     }
@@ -56,12 +60,12 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
 
     @ReactMethod
     fun startVideoStream(pcHostIp: String, signalingPort: Int, rtpPort: Int, promise: Promise) {
-        // Implemented in Prompt 5 on dedicated MediaCodec/RTP thread
-        promise.resolve(true)
+        promise.resolve(streamClient.start(pcHostIp, signalingPort, rtpPort))
     }
 
     @ReactMethod
     fun stopVideoStream(promise: Promise) {
+        streamClient.stop()
         promise.resolve(null)
     }
 
