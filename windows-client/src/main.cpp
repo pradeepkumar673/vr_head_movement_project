@@ -1,9 +1,13 @@
 #include "vr/config.hpp"
 #include "vr/diagnostics.hpp"
+#include "vr/ets2_camera_bridge.hpp"
 #include "vr/frame_ring_buffer.hpp"
+#include "vr/h264_encoder.hpp"
 #include "vr/logger.hpp"
 #include "vr/preview_window.hpp"
 #include "vr/target_selector.hpp"
+#include "vr/usb_tracking_receiver.hpp"
+#include "vr/webrtc_sender.hpp"
 #include "vr/wgc_capture.hpp"
 
 #include <winrt/Windows.Foundation.h>
@@ -166,6 +170,8 @@ int main(int argc, char** argv) {
     bool listTargets = false;
     bool testSynthetic = false;
     bool captureMonitor = false;
+    bool runSession = false;
+    bool enableEts2 = false;
     int seconds = 3;
     std::wstring windowQuery = cfg.targetWindowTitle;
 
@@ -174,6 +180,8 @@ int main(int argc, char** argv) {
         if (arg == "--list-targets") listTargets = true;
         else if (arg == "--test-synthetic") testSynthetic = true;
         else if (arg == "--capture-monitor") captureMonitor = true;
+        else if (arg == "--session") runSession = true;
+        else if (arg == "--enable-ets2") enableEts2 = true;
         else if (arg == "--preview") cfg.enablePreview = true;
         else if (arg == "--window" && i + 1 < argc) windowQuery = Utf8ToWide(argv[++i]);
         else if (arg == "--seconds" && i + 1 < argc) seconds = std::stoi(argv[++i]);
@@ -211,7 +219,28 @@ int main(int argc, char** argv) {
         vr::CaptureTarget target;
         if (targetOpt) {
             target = *targetOpt;
-        } else {
+        } else if (runSession) {
+        vr::LogInfo("Main", "Starting integrated VR session (Capture + WebRtcSender + USB Receiver + ETS2 Bridge)...");
+        vr::Ets2CameraBridge bridge;
+        bridge.Initialize();
+        bridge.SetEnabled(enableEts2);
+
+        vr::WebRtcSender sender;
+        sender.Start(8088);
+
+        vr::UsbTrackingReceiver usbRx;
+        usbRx.Start(27183,
+            [&](const vr::TrackingSample& s) { bridge.ApplySample(s); },
+            [&]() { bridge.Neutralize(); });
+
+        auto targetOpt = vr::TargetSelector::FindWindowBySubstring(windowQuery);
+        vr::CaptureTarget target = targetOpt ? *targetOpt : *vr::TargetSelector::GetPrimaryMonitor();
+        rc = RunCaptureLoop(target, cfg, seconds > 0 ? seconds : 3);
+
+        usbRx.Stop();
+        sender.Stop();
+        bridge.Shutdown();
+    } else {
             vr::LogWarn("Main", "Synthetic window not enumerable, using primary monitor fallback");
             target = *vr::TargetSelector::GetPrimaryMonitor();
         }
@@ -246,9 +275,51 @@ int main(int argc, char** argv) {
         if (!mon) {
             vr::LogError("Main", "No primary monitor found");
             rc = 1;
-        } else {
+        } else if (runSession) {
+        vr::LogInfo("Main", "Starting integrated VR session (Capture + WebRtcSender + USB Receiver + ETS2 Bridge)...");
+        vr::Ets2CameraBridge bridge;
+        bridge.Initialize();
+        bridge.SetEnabled(enableEts2);
+
+        vr::WebRtcSender sender;
+        sender.Start(8088);
+
+        vr::UsbTrackingReceiver usbRx;
+        usbRx.Start(27183,
+            [&](const vr::TrackingSample& s) { bridge.ApplySample(s); },
+            [&]() { bridge.Neutralize(); });
+
+        auto targetOpt = vr::TargetSelector::FindWindowBySubstring(windowQuery);
+        vr::CaptureTarget target = targetOpt ? *targetOpt : *vr::TargetSelector::GetPrimaryMonitor();
+        rc = RunCaptureLoop(target, cfg, seconds > 0 ? seconds : 3);
+
+        usbRx.Stop();
+        sender.Stop();
+        bridge.Shutdown();
+    } else {
             rc = RunCaptureLoop(*mon, cfg, seconds);
         }
+    } else if (runSession) {
+        vr::LogInfo("Main", "Starting integrated VR session (Capture + WebRtcSender + USB Receiver + ETS2 Bridge)...");
+        vr::Ets2CameraBridge bridge;
+        bridge.Initialize();
+        bridge.SetEnabled(enableEts2);
+
+        vr::WebRtcSender sender;
+        sender.Start(8088);
+
+        vr::UsbTrackingReceiver usbRx;
+        usbRx.Start(27183,
+            [&](const vr::TrackingSample& s) { bridge.ApplySample(s); },
+            [&]() { bridge.Neutralize(); });
+
+        auto targetOpt = vr::TargetSelector::FindWindowBySubstring(windowQuery);
+        vr::CaptureTarget target = targetOpt ? *targetOpt : *vr::TargetSelector::GetPrimaryMonitor();
+        rc = RunCaptureLoop(target, cfg, seconds > 0 ? seconds : 3);
+
+        usbRx.Stop();
+        sender.Stop();
+        bridge.Shutdown();
     } else {
         auto win = vr::TargetSelector::FindWindowBySubstring(windowQuery);
         if (win) {
@@ -257,7 +328,28 @@ int main(int argc, char** argv) {
             vr::LogWarn("Main", "Target window not found; falling back to primary monitor");
             auto mon = vr::TargetSelector::GetPrimaryMonitor();
             rc = mon ? RunCaptureLoop(*mon, cfg, seconds) : 1;
-        } else {
+        } else if (runSession) {
+        vr::LogInfo("Main", "Starting integrated VR session (Capture + WebRtcSender + USB Receiver + ETS2 Bridge)...");
+        vr::Ets2CameraBridge bridge;
+        bridge.Initialize();
+        bridge.SetEnabled(enableEts2);
+
+        vr::WebRtcSender sender;
+        sender.Start(8088);
+
+        vr::UsbTrackingReceiver usbRx;
+        usbRx.Start(27183,
+            [&](const vr::TrackingSample& s) { bridge.ApplySample(s); },
+            [&]() { bridge.Neutralize(); });
+
+        auto targetOpt = vr::TargetSelector::FindWindowBySubstring(windowQuery);
+        vr::CaptureTarget target = targetOpt ? *targetOpt : *vr::TargetSelector::GetPrimaryMonitor();
+        rc = RunCaptureLoop(target, cfg, seconds > 0 ? seconds : 3);
+
+        usbRx.Stop();
+        sender.Stop();
+        bridge.Shutdown();
+    } else {
             vr::LogError("Main", "Target window not found");
             rc = 1;
         }
