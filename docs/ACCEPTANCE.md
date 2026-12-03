@@ -12,15 +12,15 @@
 ## Verification Matrix
 | Criterion | Status | Evidence / Notes |
 |---|---|---|
-| Windows C++ Debug & Release builds | **PASS** | `vr_core.lib`, `vr_client.exe`, 5 test binaries built cleanly |
-| Windows CTest suite (5/5 Debug & Release) | **PASS** | `RingBufferTest`, `WebRtcEncoderLoopbackTest`, `UsbProtocolTest`, `Ets2BridgeTest`, `ResiliencePerfTest` |
-| Real WebRTC ICE/DTLS/SRTP + token pairing lock | **PASS** | `WebRtcEncoderLoopbackTest` verified SDP/ICE/DTLS/SRTP + `401` token rejection + `/unpair` |
-| Capture → Readback → H.264 → WebRTC session | **PASS** | `vr_client.exe --session` runs interactively until Ctrl+C; `1920x1080` WGC + NVENC verified |
-| Android TypeScript, Jest & Gradle JUnit tests | **PASS** | `tsc` (0 errors), Jest (5/5), Gradle `:app:testDebugUnitTest` (5/5) |
-| Android Debug APK build (standalone bundled JS) | **PASS** | `:app:assembleDebug` built `app-debug.apk` (`151,545,204` bytes) |
-| Duplicated mono labeling & honest limits | **PASS** | Viewer overlay & docs explicitly label **Duplicated mono**; true stereo unsupported |
-| Release packaging & SHA256 checksums | **PASS** | `dist/vr_client-v0.2.0-win64.zip` & `dist/vr-head-movement-debug-v0.2.0.apk` + `SHA256SUMS.txt` |
-| Physical APK install on Android phone | **NOT VERIFIED** | `adb devices -l` returned 0 attached devices |
+| Windows C++ Debug & Release builds | **PASS** | `vr_core.lib`, `vr_client.exe`, 5 test binaries built cleanly (`scripts/run_all_tests.ps1`) |
+| Windows CTest suite (5/5 Debug & Release) | **PASS** | Debug `5/5` (`5.54s`), Release `5/5` (`5.37s`): `RingBufferTest`, `WebRtcEncoderLoopbackTest`, `UsbProtocolTest`, `Ets2BridgeTest`, `ResiliencePerfTest` |
+| Real WebRTC ICE/DTLS/SRTP + token pairing lock | **PASS** | `WebRtcEncoderLoopbackTest` verified SDP/ICE/DTLS/SRTP, `/health`, `401`/`400`/`413` HTTP checks, `RequestKeyFrame` IDR, `ConsumeKeyframeRequest`, and `/unpair` + reconnect |
+| Capture → Readback → H.264 → WebRTC session | **PASS** | `vr_client.exe --session` runs interactively until Ctrl+C; `1920x1080` WGC + NVENC (`53` FPS, `88 MiB` RAM) with `Encoded`/`Sent`/`NotOpen/SendDrop` diagnostics |
+| Android TypeScript, Jest & Gradle JUnit tests | **PASS** | `tsc --noEmit` (`0` errors), Jest (`3` suites, `6` tests), Gradle `:app:testDebugUnitTest` (`10` tests, `0` failures across 4 suites) |
+| Android Debug APK build (standalone bundled JS) | **PASS** | `:app:assembleDebug` built `app-debug.apk` (`151,584,116` bytes) |
+| Duplicated mono labeling & honest limits | **PASS** | Viewer overlay & docs explicitly label **Duplicated mono**; true stereo unsupported; normal laptop monitor stays single-screen |
+| Release packaging & SHA256 checksums | **PASS** | `dist/vr_client-v0.2.0-win64.zip` (`909,686` bytes, SHA256 `EDC767CA47ED795A163AC649F70FF69806C67D0E65389930F895AC7D15D5ED9A`) & `dist/vr-head-movement-debug-v0.2.0.apk` (`151,584,116` bytes, SHA256 `AE3518E128E8EF43223DB39BAF2D5D53071CD21523825DF3F33A5459F049E005`) |
+| Physical APK install on Android phone | **NOT VERIFIED** | `adb devices -l` returned 0 attached devices (skipped per user instruction `"continue without hardware"`) |
 | Live phone hotspot WebRTC + MediaCodec + OpenGL ES | **NOT VERIFIED** | Physical Android phone not connected |
 | Live USB cable `adb forward` & unplug safety | **NOT VERIFIED** | Physical Android phone not connected |
-| Live ETS2 `1.62.2.1` camera movement & FPS delta | **NOT VERIFIED** | ETS2 not launched during automated build/test |
+| Live ETS2 `1.62.2.1` camera movement & FPS delta | **NOT VERIFIED** | ETS2 not launched (`config.cfg` currently has `uset g_trackir "0"`; HKCU `NPClient Location` unset) |

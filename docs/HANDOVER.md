@@ -1,23 +1,19 @@
 # DEVELOPMENT HANDOVER SUMMARY
 
 ## Current step
-Post-Audit Complete End-to-End Implementation & Verification
+Tasks 1–6 Complete (Software Verification, Hardening, Packaging & Documentation)
 
 ## Gate status
-**PARTIAL / SOFTWARE & AUTOMATED TESTS PASS; PHYSICAL HARDWARE & LIVE ETS2 NOT VERIFIED**
-All 10 audit findings in software have been fixed and verified with automated builds and tests on Windows and Android. Physical phone installation, phone hotspot streaming, physical USB cable tracking, and live ETS2 `1.62.2.1` camera testing remain **NOT VERIFIED** until a phone and ETS2 session are connected.
+**SOFTWARE & AUTOMATED CHECKS PASS; PHYSICAL HARDWARE & LIVE ETS2 NOT VERIFIED**
+Per user instruction (`"continue without hardware"`), all software fixes, automated tests, full regression runs, and distributable packaging have completed cleanly, while physical phone APK install, hotspot WebRTC video, physical USB cable tracking, and live ETS2 `1.62.2.1` camera verification remain explicitly marked **NOT VERIFIED**.
 
-## Summary of Fixes
-1. Wired `WgcCapture` → `FrameReadback` (D3D11 staging) → `H264Encoder` → `WebRtcSender` inside `RunCaptureLoop` (`windows-client/src/main.cpp`).
-2. Replaced custom UDP RTP with real `libdatachannel v0.22.5` + `MbedTLS v3.6.2` WebRTC (`ICE` host-only + `DTLS-SRTP` + `H264RtpPacketizer` + `RTCP SR/NACK`) on Windows and `io.github.webrtc-sdk:android:125.6422.07` on Android.
-3. Connected `WebRtcVideoClient` (`org.webrtc.EglRenderer`) → `HeadsetRenderBridge` → `DuplicatedMonoRenderer` (`VrHeadsetViewManager`) → `<VrHeadsetView>` in `App.tsx`, and wired `updateLensSettings` directly to `HeadsetRenderBridge`.
-4. Added full Android UI controls (connection/pairing token, yaw/pitch/roll sensitivity, dead zone, smoothing, axis inversion, recenter, Cardboard/Jio presets, IPD, scale, k1, brightness, crop, test grid) and real private IPv4 detection in `VrNativeModule.getHardwareStatus()`.
-5. Implemented `GyroIntegrator` gyroscope-only fallback in `HeadSensorTracker` plus unit tests in `SensorAndTransportTest.kt`.
-6. Made `--session` run interactively until Ctrl+C / target close unless `--seconds N` is explicitly passed; added `SetConsoleCtrlHandler` and startup failure checks.
-7. Documented ETS2 `1.62.2.1` `g_trackir "1"` / OpenTrack `FT_SharedMem` route honestly and marked live ETS2 camera movement `NOT VERIFIED`.
-8. Added Gradle wrapper (`8.10.2`), `gradle.properties`, `strings.xml`, `styles.xml`, `babel.config.js`, `metro.config.js`, installed Android SDK (`android-35` / `build-tools 35.0.0`), and built standalone `app-debug.apk`.
-9. Added SPS/PPS extraction & parameter-set prepending, malformed RTP/FU-A bounds tests, and `HardwareH264Decoder` error propagation.
-10. Added per-session 8-char `X-VR-Token` pairing lock and `409 Conflict` anti-hijack enforcement.
+## Summary of Fixes Across Tasks 1–6
+1. **Task 1 (`8d67de9`) — Windows Streaming Hardening**: Fixed stack-captured ICE callback lifetime in `WebRtcSender::HandleOffer` via `shared_ptr<GatherState>` and `weak_ptr<Impl>`, added safe HTTP `Content-Length` / 128 KiB request bounds rejecting malformed inputs with `400`/`413`, handled `SendH264Packet()` return value with distinct `Encoded` / `Sent` / `NotOpen/SendDrop` diagnostics, and added loopback HTTP validation tests.
+2. **Task 2 (`db2ab00`) — Android Viewer, Decoder Honesty & Lifecycle**: Added `WebRtcStatsParser` (`WEBRTC_ACTIVE` vs `CAPABILITY_PROBE` vs `NONE` + HW/SW classification), `SurfaceLifecycleGuard` + worker-thread join before `PeerConnection`/`EglBase` teardown, `uTexMatrix` OES transform & old texture release in `DuplicatedMonoRenderer`, `onPause()` cleanup in `VrHeadsetViewManager`, live `updateTrackingSettings`, and Jest/Kotlin unit tests.
+3. **Task 3 (`43d6f65`) — USB Tracking Resync & Sensor Reliability**: Added `UsbTrackingValidator::ResyncMagicBuffer` (`VRT1` TCP framing recovery), `socketLock` synchronization in `UsbTrackingServer`, `@Synchronized` `OrientationProcessor` with `recenter` flag emission, sensor timestamp epoch fix (`timestampNs`), and expanded loopback/wire tests.
+4. **Task 4 (`f38e054`) — Hotspot WebRTC Keyframe & Reconnect**: Configured 1-second GOP (`CODECAPI_AVEncMPVGOPSize`) + `H264Encoder::RequestKeyFrame()`, added `WebRtcSender::ConsumeKeyframeRequest()` triggered on track open, and expanded loopback tests for `/health`, private-IPv4 bounds, forced IDR generation, and `/unpair` -> reconnect.
+5. **Task 5 (`442dcd0`) — ETS2 Bridge Safety & Stale Watchdog**: Added `Ets2CameraBridge::NeutralizeIfStale()` wired into `RunCaptureLoop`, `NaN`/`Inf` rejection in `ApplySample`, expanded `Ets2BridgeTest` (`FT_SharedMem` verification + stale timeout), and documented observed ETS2 `1.62.2.1` host config status.
+6. **Task 6 — Final Verification & Release Packaging**: Ran full `scripts/run_all_tests.ps1` (Debug & Release CTest `5/5`, TS/Jest `3/3` suites / `6/6` tests, Gradle `10` tests + `app-debug.apk`) and generated `dist/` release artifacts (`vr_client-v0.2.0-win64.zip`, `vr-head-movement-debug-v0.2.0.apk`, `SHA256SUMS.txt`).
 
 ## Next Hardware Verification Steps (For User)
 1. Plug in your Android smartphone via USB with **USB Debugging** enabled and verify `adb devices -l` shows the device.
