@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <optional>
@@ -80,6 +81,48 @@ std::string ExtractJsonStringField(const std::string& json, const std::string& k
         }
     }
     return {};
+}
+
+bool TryExtractJsonNumber(const std::string& json, const std::string& key, double& outVal) {
+    std::string needle = "\"" + key + "\"";
+    auto kpos = json.find(needle);
+    if (kpos == std::string::npos) return false;
+    auto colon = json.find(':', kpos + needle.size());
+    if (colon == std::string::npos) return false;
+    size_t i = colon + 1;
+    while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
+    if (i >= json.size()) return false;
+    try {
+        size_t consumed = 0;
+        double v = std::stod(json.substr(i), &consumed);
+        if (consumed == 0 || !std::isfinite(v)) return false;
+        outVal = v;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool TryExtractJsonBool(const std::string& json, const std::string& key, bool& outVal) {
+    std::string needle = "\"" + key + "\"";
+    auto kpos = json.find(needle);
+    if (kpos == std::string::npos) return false;
+    auto colon = json.find(':', kpos + needle.size());
+    if (colon == std::string::npos) return false;
+    size_t i = colon + 1;
+    while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
+    if (json.compare(i, 4, "true") == 0) { outVal = true; return true; }
+    if (json.compare(i, 5, "false") == 0) { outVal = false; return true; }
+    return false;
+}
+
+void ClampOpticsState(RemoteOpticsState& st) {
+    st.ipdOffsetPx = std::max(-120, std::min(240, st.ipdOffsetPx));
+    st.scale = std::max(0.5f, std::min(2.5f, st.scale));
+    st.k1 = std::max(0.0f, std::min(0.8f, st.k1));
+    st.k2 = std::max(0.0f, std::min(0.8f, st.k2));
+    st.brightness = std::max(0.4f, std::min(1.5f, st.brightness));
+    st.cropPercent = std::max(0, std::min(20, st.cropPercent));
 }
 
 std::string ExtractHeaderValue(const std::string& httpReq, const std::string& headerName) {
@@ -630,6 +673,23 @@ void WebRtcSender::SignalingLoop() {
             if (!tokenOk) {
                 LogWarn("WebRtcSender", "Rejected unauthorized signaling request from " + clientIp);
                 resp = BuildHttpResponse(401, "Unauthorized", "{\"error\":\"invalid_pairing_token\"}");
+            } else if (req.rfind("GET /optics", 0) == 0) {
+                resp = BuildHttpResponse(200, "OK", OpticsJson());
+            } else if (req.rfind("POST /optics", 0) == 0) {
+                std::string body = req.substr(headerEnd + 4, contentLen);
+                UpdateOptics([&](RemoteOpticsState& st) {
+                    double d = 0.0;
+                    bool b = false;
+                    if (TryExtractJsonNumber(body, "ipdOffsetPx", d)) st.ipdOffsetPx = static_cast<int>(std::llround(d));
+                    if (TryExtractJsonNumber(body, "scale", d)) st.scale = static_cast<float>(d);
+                    if (TryExtractJsonNumber(body, "k1", d)) st.k1 = static_cast<float>(d);
+                    if (TryExtractJsonNumber(body, "k2", d)) st.k2 = static_cast<float>(d);
+                    if (TryExtractJsonNumber(body, "brightness", d)) st.brightness = static_cast<float>(d);
+                    if (TryExtractJsonNumber(body, "cropPercent", d)) st.cropPercent = static_cast<int>(std::llround(d));
+                    if (TryExtractJsonBool(body, "showTestGrid", b)) st.showTestGrid = b;
+                    if (TryExtractJsonBool(body, "recenter", b) && b) st.recenterSeq += 1;
+                });
+                resp = BuildHttpResponse(200, "OK", OpticsJson());
             } else if (req.rfind("POST /unpair", 0) == 0) {
                 Unpair();
                 resp = BuildHttpResponse(200, "OK", "{\"status\":\"unpaired\"}");
@@ -739,6 +799,37 @@ StreamStats WebRtcSender::GetStats() const {
     s.droppedFrames = impl_->droppedFrames.load();
     s.skippedNotOpen = impl_->skippedNotOpen.load();
     return s;
+}
+
+RemoteOpticsState WebRtcSender::GetOptics() const {
+    std::lock_guard<std::mutex> lock(opticsMu_);
+    return optics_;
+}
+
+RemoteOpticsState WebRtcSender::UpdateOptics(const std::function<void(RemoteOpticsState&)>& updater) {
+    std::lock_guard<std::mutex> lock(opticsMu_);
+    if (updater) {
+        updater(optics_);
+        ClampOpticsState(optics_);
+        optics_.version += 1;
+    }
+    return optics_;
+}
+
+std::string WebRtcSender::OpticsJson() const {
+    auto st = GetOptics();
+    std::ostringstream os;
+    os << "{\"version\":" << st.version
+       << ",\"ipdOffsetPx\":" << st.ipdOffsetPx
+       << ",\"scale\":" << st.scale
+       << ",\"k1\":" << st.k1
+       << ",\"k2\":" << st.k2
+       << ",\"brightness\":" << st.brightness
+       << ",\"cropPercent\":" << st.cropPercent
+       << ",\"showTestGrid\":" << (st.showTestGrid ? "true" : "false")
+       << ",\"recenterSeq\":" << st.recenterSeq
+       << "}";
+    return os.str();
 }
 
 } // namespace vr

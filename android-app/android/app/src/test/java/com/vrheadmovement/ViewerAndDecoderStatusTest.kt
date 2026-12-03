@@ -101,4 +101,22 @@ class ViewerAndDecoderStatusTest {
         assertEquals("hermestooling", OpenSourceMergedSoMapping.mapLibName("hermesinstancejni"))
         assertEquals("reactnative", OpenSourceMergedSoMapping.mapLibName("reactnativejni"))
     }
+
+    @Test
+    fun parseRemoteOpticsJsonParsesAndClampsPcControls() {
+        assertNull(WebRtcStatsParser.parseRemoteOpticsJson("{}"))
+        val parsed = WebRtcStatsParser.parseRemoteOpticsJson(
+            """{"version":4,"ipdOffsetPx":136,"scale":1.95,"k1":0.14,"k2":0.06,"brightness":1.15,"cropPercent":5,"showTestGrid":true,"recenterSeq":2}"""
+        )
+        assertNotNull(parsed)
+        assertEquals(4L, parsed!!.version)
+        assertEquals(136, parsed.ipdOffsetPx)
+        assertEquals(1.95f, parsed.scale, 0.001f)
+        assertEquals(0.14f, parsed.k1, 0.001f)
+        assertEquals(0.06f, parsed.k2, 0.001f)
+        assertEquals(1.15f, parsed.brightness, 0.001f)
+        assertEquals(5, parsed.cropPercent)
+        assertTrue(parsed.showTestGrid)
+        assertEquals(2L, parsed.recenterSeq)
+    }
 }

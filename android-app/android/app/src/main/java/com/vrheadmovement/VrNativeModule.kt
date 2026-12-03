@@ -25,7 +25,6 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactCtx) {
 
     private val prefs = reactCtx.getSharedPreferences("vr_settings", Context.MODE_PRIVATE)
-    private val webrtcClient = WebRtcVideoClient(reactCtx)
     private val usbServer = UsbTrackingServer(27183)
     private val sensorTracker = HeadSensorTracker(reactCtx) { sample ->
         usbServer.sendOrientation(
@@ -36,6 +35,9 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
             calibrated = true,
             recenter = sample.recenter
         )
+    }
+    private val webrtcClient = WebRtcVideoClient(reactCtx) {
+        sensorTracker.recenter()
     }
     private var lastError: String? = null
 

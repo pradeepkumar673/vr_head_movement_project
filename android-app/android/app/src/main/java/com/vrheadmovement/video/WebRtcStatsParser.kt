@@ -9,6 +9,18 @@ data class ActiveDecoderStats(
     val frameHeight: Int = 0
 )
 
+data class RemoteOpticsUpdate(
+    val version: Long,
+    val ipdOffsetPx: Int,
+    val scale: Float,
+    val k1: Float,
+    val k2: Float,
+    val brightness: Float,
+    val cropPercent: Int,
+    val showTestGrid: Boolean,
+    val recenterSeq: Long
+)
+
 /**
  * Pure parser for WebRTC RTCStatsReport inbound-rtp video metrics.
  * Keeps hardware/software decoder reporting honest based on what WebRTC actually instantiated.
@@ -41,5 +53,30 @@ object WebRtcStatsParser {
         }
         return low.contains("mediacodec") || low.contains("hardware") ||
             low.contains("omx.") || low.contains("c2.")
+    }
+
+    private fun extractNumber(json: String, key: String): Double? {
+        val m = Regex(""""$key"\s*:\s*(-?\d+(?:\.\d+)?)""").find(json) ?: return null
+        return m.groupValues[1].toDoubleOrNull()
+    }
+
+    private fun extractBoolean(json: String, key: String): Boolean? {
+        val m = Regex(""""$key"\s*:\s*(true|false)""").find(json) ?: return null
+        return m.groupValues[1] == "true"
+    }
+
+    fun parseRemoteOpticsJson(json: String): RemoteOpticsUpdate? {
+        val version = extractNumber(json, "version")?.toLong() ?: return null
+        return RemoteOpticsUpdate(
+            version = version,
+            ipdOffsetPx = (extractNumber(json, "ipdOffsetPx")?.toInt() ?: 112).coerceIn(-120, 240),
+            scale = (extractNumber(json, "scale")?.toFloat() ?: 1.75f).coerceIn(0.5f, 2.5f),
+            k1 = (extractNumber(json, "k1")?.toFloat() ?: 0.10f).coerceIn(0f, 0.8f),
+            k2 = (extractNumber(json, "k2")?.toFloat() ?: 0.04f).coerceIn(0f, 0.8f),
+            brightness = (extractNumber(json, "brightness")?.toFloat() ?: 1.0f).coerceIn(0.4f, 1.5f),
+            cropPercent = (extractNumber(json, "cropPercent")?.toInt() ?: 0).coerceIn(0, 20),
+            showTestGrid = extractBoolean(json, "showTestGrid") ?: false,
+            recenterSeq = extractNumber(json, "recenterSeq")?.toLong() ?: 0L
+        )
     }
 }

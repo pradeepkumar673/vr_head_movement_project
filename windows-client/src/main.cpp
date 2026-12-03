@@ -14,6 +14,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <atomic>
 #include <chrono>
+#include <conio.h>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -115,6 +116,72 @@ private:
     int frame_ = 0;
 };
 
+void HandleConsoleOpticsHotkeys(vr::WebRtcSender* sender) {
+    if (!sender) return;
+    while (_kbhit()) {
+        int ch = _getch();
+        if (ch == 0 || ch == 224) {
+            int ext = _kbhit() ? _getch() : 0;
+            if (ext == 75) ch = '[';      // Left arrow -> IPD -
+            else if (ext == 77) ch = ']'; // Right arrow -> IPD +
+            else if (ext == 72) ch = '='; // Up arrow -> Zoom +
+            else if (ext == 80) ch = '-'; // Down arrow -> Zoom -
+            else continue;
+        }
+        bool handled = true;
+        vr::RemoteOpticsState updated;
+        switch (ch) {
+            case '[':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.ipdOffsetPx -= 8; });
+                break;
+            case ']':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.ipdOffsetPx += 8; });
+                break;
+            case '-':
+            case '_':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.scale -= 0.10f; });
+                break;
+            case '=':
+            case '+':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.scale += 0.10f; });
+                break;
+            case '1':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.k1 -= 0.02f; });
+                break;
+            case '2':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.k1 += 0.02f; });
+                break;
+            case 'v':
+            case 'V':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.brightness -= 0.05f; });
+                break;
+            case 'b':
+            case 'B':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.brightness += 0.05f; });
+                break;
+            case 'g':
+            case 'G':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.showTestGrid = !st.showTestGrid; });
+                break;
+            case 'r':
+            case 'R':
+                updated = sender->UpdateOptics([](vr::RemoteOpticsState& st) { st.recenterSeq += 1; });
+                break;
+            default:
+                handled = false;
+                break;
+        }
+        if (handled) {
+            vr::LogInfo("Optics", "IPD=" + std::to_string(updated.ipdOffsetPx) +
+                "px | Scale=" + std::to_string(updated.scale).substr(0, 4) +
+                " | k1=" + std::to_string(updated.k1).substr(0, 4) +
+                " | Bright=" + std::to_string(updated.brightness).substr(0, 4) +
+                " | Grid=" + (updated.showTestGrid ? "ON" : "OFF") +
+                " | RecenterSeq=" + std::to_string(updated.recenterSeq));
+        }
+    }
+}
+
 int RunCaptureLoop(const vr::CaptureTarget& target,
                    const vr::AppConfig& cfg,
                    int seconds, // <= 0 means run until Ctrl+C / target close / preview close
@@ -156,6 +223,7 @@ int RunCaptureLoop(const vr::CaptureTarget& target,
         }
         if (synth) synth->StepAnimation();
         if (bridge) bridge->NeutralizeIfStale();
+        HandleConsoleOpticsHotkeys(sender);
         if (cfg.enablePreview) {
             preview.PumpMessages();
             if (preview.IsClosed()) break;
@@ -340,6 +408,7 @@ int main(int argc, char** argv) {
         }
     } else if (runSession) {
         vr::LogInfo("Main", "Starting interactive WebRTC VR session (Ctrl+C to stop)...");
+        vr::LogInfo("Main", "PC Live VR Controls: [ / ] or Left/Right = IPD (-/+8px) | - / = or Down/Up = Zoom | 1 / 2 = Distortion k1 | V / B = Brightness | G = Test Grid | R = Recenter");
         vr::Ets2CameraBridge bridge;
         if (!bridge.Initialize()) {
             vr::LogError("Main", "ETS2 camera bridge initialization failed");

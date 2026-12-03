@@ -81,11 +81,15 @@ internal class SurfaceLifecycleGuard<T : Any>(
  * Real WebRTC receiver using org.webrtc (io.github.webrtc-sdk:android) with local-only ICE,
  * MediaCodec H.264 decoding, and direct EglRenderer output onto DuplicatedMonoRenderer's Surface.
  */
-class WebRtcVideoClient(private val context: Context) {
+class WebRtcVideoClient(
+    private val context: Context,
+    private val onRemoteRecenter: (() -> Unit)? = null
+) {
 
     private val running = AtomicBoolean(false)
     private val surfaceGuard = SurfaceLifecycleGuard<Surface> { it.isValid }
     private var workerThread: Thread? = null
+    private var opticsThread: Thread? = null
     @Volatile private var activeHttpConn: HttpURLConnection? = null
     @Volatile private var eglBase: EglBase? = null
     @Volatile private var factory: PeerConnectionFactory? = null
@@ -352,6 +356,54 @@ class WebRtcVideoClient(private val context: Context) {
             }
         }, "VrWebRtcThread").apply { start() }
 
+        opticsThread = Thread({
+            var lastVersion = 0L
+            var lastRecenterSeq = 0L
+            while (running.get()) {
+                if (streamState == "CONNECTED") {
+                    try {
+                        val conn = (URL("http://$pcHostIp:$signalingPort/optics").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 1000
+                            readTimeout = 1000
+                            setRequestProperty("X-VR-Token", pairingToken)
+                        }
+                        val code = conn.responseCode
+                        if (code == 200) {
+                            val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                            val parsed = WebRtcStatsParser.parseRemoteOpticsJson(body)
+                            if (parsed != null) {
+                                if (parsed.version > lastVersion && parsed.version > 0L) {
+                                    lastVersion = parsed.version
+                                    HeadsetRenderBridge.updateOpticalParams(
+                                        com.vrheadmovement.render.OpticalParams(
+                                            k1 = parsed.k1,
+                                            k2 = parsed.k2,
+                                            scale = parsed.scale,
+                                            brightness = parsed.brightness,
+                                            cropPercent = parsed.cropPercent.toFloat(),
+                                            ipdOffsetPx = parsed.ipdOffsetPx.toFloat(),
+                                            showTestGrid = parsed.showTestGrid
+                                        )
+                                    )
+                                }
+                                if (parsed.recenterSeq > lastRecenterSeq && parsed.recenterSeq > 0L) {
+                                    lastRecenterSeq = parsed.recenterSeq
+                                    onRemoteRecenter?.invoke()
+                                }
+                            }
+                        }
+                        conn.disconnect()
+                    } catch (_: Exception) {}
+                }
+                try {
+                    Thread.sleep(250)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "VrOpticsPollThread").apply { start() }
+
         return true
     }
 
@@ -381,6 +433,9 @@ class WebRtcVideoClient(private val context: Context) {
         // Join signaling/setup worker BEFORE disposing PeerConnection/EglBase
         workerThread?.join(1500)
         workerThread = null
+        opticsThread?.interrupt()
+        opticsThread?.join(500)
+        opticsThread = null
 
         val renderer = eglRenderer
         surfaceGuard.onRendererStopping {

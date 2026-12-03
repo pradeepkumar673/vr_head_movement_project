@@ -2,6 +2,7 @@
 #include "vr/h264_encoder.hpp"
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -42,6 +43,18 @@ struct StreamStats {
     std::string lastError;
 };
 
+struct RemoteOpticsState {
+    uint64_t version = 0;
+    int ipdOffsetPx = 112;
+    float scale = 1.75f;
+    float k1 = 0.10f;
+    float k2 = 0.04f;
+    float brightness = 1.0f;
+    int cropPercent = 0;
+    bool showTestGrid = false;
+    uint64_t recenterSeq = 0;
+};
+
 // Real WebRTC H.264 video sender backed by libdatachannel (ICE + DTLS + SRTP + RTCP).
 // Enforces local-only private/loopback signaling and per-session pairing token lock.
 class WebRtcSender {
@@ -75,6 +88,10 @@ public:
     static bool ParseContentLength(const std::string& headerVal, size_t maxBytes, size_t& outLen);
     StreamStats GetStats() const;
 
+    RemoteOpticsState GetOptics() const;
+    RemoteOpticsState UpdateOptics(const std::function<void(RemoteOpticsState&)>& updater);
+    std::string OpticsJson() const;
+
 private:
     struct Impl;
     void SignalingLoop();
@@ -89,6 +106,9 @@ private:
     uint16_t sigPort_ = 8088;
     std::string bindIp_ = "0.0.0.0";
     std::string pairingToken_;
+
+    mutable std::mutex opticsMu_;
+    RemoteOpticsState optics_{};
 
     std::vector<uint8_t> cachedSps_;
     std::vector<uint8_t> cachedPps_;
