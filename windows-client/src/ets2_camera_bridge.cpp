@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace vr {
@@ -105,11 +106,16 @@ void Ets2CameraBridge::SetEnabled(bool enabled) {
 
 void Ets2CameraBridge::ApplySample(const TrackingSample& sample) {
     if (!enabled_.load() || !mappedView_) return;
+    if (!std::isfinite(sample.yawDeg) || !std::isfinite(sample.pitchDeg) || !std::isfinite(sample.rollDeg)) {
+        return;
+    }
 
     Ets2BridgeConfig cfgCopy;
     {
         std::lock_guard<std::mutex> lock(mu_);
         cfgCopy = cfg_;
+        lastSampleTime_ = std::chrono::steady_clock::now();
+        hasActivePose_ = true;
     }
 
     float y = sample.yawDeg * (cfgCopy.invertYaw ? -1.0f : 1.0f) * cfgCopy.yawScale;
@@ -126,8 +132,27 @@ void Ets2CameraBridge::ApplySample(const TrackingSample& sample) {
 
 void Ets2CameraBridge::Neutralize() {
     if (!mappedView_) return;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        hasActivePose_ = false;
+    }
     uint32_t id = dataId_.fetch_add(1) + 1;
     WriteSharedMemory(0.0f, 0.0f, 0.0f, id);
+}
+
+bool Ets2CameraBridge::NeutralizeIfStale() {
+    if (!mappedView_) return false;
+    int64_t timeoutMs = 300;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!hasActivePose_) return false;
+        timeoutMs = cfg_.staleTimeoutMs > 0 ? cfg_.staleTimeoutMs : 300;
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - lastSampleTime_).count();
+        if (elapsedMs < timeoutMs) return false;
+    }
+    Neutralize();
+    return true;
 }
 
 void Ets2CameraBridge::WriteSharedMemory(float yawRad, float pitchRad, float rollRad, uint32_t dataId) {

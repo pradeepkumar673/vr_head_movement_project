@@ -1,6 +1,7 @@
 #pragma once
 #include "vr/usb_tracking_receiver.hpp"
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 
@@ -43,6 +44,8 @@ public:
 
     void ApplySample(const TrackingSample& sample);
     void Neutralize();
+    // Neutralizes FT_SharedMem if active pose is non-zero and no fresh sample arrived within staleTimeoutMs.
+    bool NeutralizeIfStale();
 
     Ets2CameraPose LastPose() const;
 
@@ -57,6 +60,8 @@ private:
     mutable std::mutex mu_;
     Ets2BridgeConfig cfg_{};
     Ets2CameraPose lastPose_{};
+    std::chrono::steady_clock::time_point lastSampleTime_{};
+    bool hasActivePose_ = false;
 };
 
 } // namespace vr

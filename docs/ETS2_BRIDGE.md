@@ -15,4 +15,10 @@
 
 ## Safety Behavior
 - Camera output requires deliberate enable (`SetEnabled(true)`).
-- On USB disconnect, stale packet, focus loss, or client exit, `Ets2CameraBridge::Neutralize()` immediately zeroes yaw/pitch/roll in `FT_SharedMem`.
+- Non-finite (`NaN`/`Inf`) samples are ignored; rotations clamp strictly within `[-160, 160]` yaw, `[-85, 85]` pitch, and `[-45, 45]` roll degrees with `x/y/z` translation fixed at `0`.
+- On USB disconnect, stale packet timeout (`staleTimeoutMs = 300ms` checked via `NeutralizeIfStale()` in the session loop), deliberate disable, or client exit, `Ets2CameraBridge::Neutralize()` immediately zeroes yaw/pitch/roll in `FT_SharedMem`.
+
+## Observed Host Status (ETS2 `1.62.2.1`)
+- Installed executable inspected: `E:\game\Euro Truck Simulator 2\bin\win_x64\eurotrucks2.exe` (`ProductVersion 1.62.2.1`).
+- `E:\Documents\Euro Truck Simulator 2\config.cfg` currently has `uset g_trackir "0"` (not modified automatically; set `uset g_trackir "1"` when ready for live play) and `HKCU\Software\NaturalPoint\NATURALPOINT\NPClient Location` is not registered on this host.
+- **Live ETS2 camera & in-game FPS verification:** **NOT VERIFIED** (ETS2 was not launched with a connected phone).

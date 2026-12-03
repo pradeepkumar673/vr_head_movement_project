@@ -120,7 +120,8 @@ int RunCaptureLoop(const vr::CaptureTarget& target,
                    int seconds, // <= 0 means run until Ctrl+C / target close / preview close
                    vr::H264Encoder* encoder = nullptr,
                    vr::WebRtcSender* sender = nullptr,
-                   SyntheticMovingWindow* synth = nullptr) {
+                   SyntheticMovingWindow* synth = nullptr,
+                   vr::Ets2CameraBridge* bridge = nullptr) {
     auto ring = std::make_shared<vr::FrameRingBuffer>(cfg.frameBufferCapacity);
     vr::WgcCapture capture(ring);
     vr::FrameReadback readback;
@@ -154,6 +155,7 @@ int RunCaptureLoop(const vr::CaptureTarget& target,
             break;
         }
         if (synth) synth->StepAnimation();
+        if (bridge) bridge->NeutralizeIfStale();
         if (cfg.enablePreview) {
             preview.PumpMessages();
             if (preview.IsClosed()) break;
@@ -373,7 +375,7 @@ int main(int argc, char** argv) {
         } else {
             vr::H264Encoder encoder;
             // seconds <= 0 runs interactively until user stops
-            rc = RunCaptureLoop(*target, cfg, seconds, &encoder, &sender);
+            rc = RunCaptureLoop(*target, cfg, seconds, &encoder, &sender, nullptr, &bridge);
         }
 
         usbRx.Stop();
