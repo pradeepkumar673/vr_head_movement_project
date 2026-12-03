@@ -143,9 +143,8 @@ void UsbTrackingReceiver::ReceiverLoop() {
             continue;
         }
 
-        connected_.store(true);
         validator_.Reset();
-        LogInfo("UsbTrackingReceiver", "Connected to 127.0.0.1:" + std::to_string(port_));
+        bool receivedData = false;
 
         TrackingPacketWire pkt{};
         size_t offset = 0;
@@ -153,11 +152,16 @@ void UsbTrackingReceiver::ReceiverLoop() {
 
         while (running_.load()) {
             int n = recv(s, reinterpret_cast<char*>(raw + offset), static_cast<int>(sizeof(pkt) - offset), 0);
-            if (n == 0) break; // clean disconnect
+            if (n == 0) break; // clean disconnect (e.g., ADB forward closed before phone started server)
             if (n < 0) {
                 int err = WSAGetLastError();
                 if (err == WSAETIMEDOUT) continue;
                 break; // connection lost
+            }
+            if (!receivedData) {
+                receivedData = true;
+                connected_.store(true);
+                LogInfo("UsbTrackingReceiver", "Connected to 127.0.0.1:" + std::to_string(port_));
             }
             offset += static_cast<size_t>(n);
             if (offset == sizeof(pkt)) {
@@ -180,6 +184,9 @@ void UsbTrackingReceiver::ReceiverLoop() {
         if (connected_.exchange(false)) {
             LogWarn("UsbTrackingReceiver", "USB tracking disconnected; neutralizing game inputs");
             if (onDisconnect_) onDisconnect_();
+        }
+        if (running_.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
     }
 }
