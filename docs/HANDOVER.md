@@ -4,8 +4,8 @@
 Tasks 1–6 Complete (Software Verification, Hardening, Packaging & Documentation)
 
 ## Gate status
-**SOFTWARE & AUTOMATED CHECKS PASS; PHYSICAL HARDWARE & LIVE ETS2 NOT VERIFIED**
-Per user instruction (`"continue without hardware"`), all software fixes, automated tests, full regression runs, and distributable packaging have completed cleanly, while physical phone APK install, hotspot WebRTC video, physical USB cable tracking, and live ETS2 `1.62.2.1` camera verification remain explicitly marked **NOT VERIFIED**.
+**APK INSTALL & COLD LAUNCH PASS ON ONEPLUS CPH2717 (`arm64-v8a`, ANDROID 16); USB TRACKING / HOTSPOT VIDEO / LIVE ETS2 PENDING PHYSICAL VERIFICATION**
+Fixed the React Native `0.76.5` `UnsatisfiedLinkError: libhermes_executor.so not found` startup crash by passing `OpenSourceMergedSoMapping` to `SoLoader.init(...)` in `MainApplication.kt`. Rebuilt, verified `libhermestooling.so` + `libhermes.so` inside `lib/arm64-v8a/`, installed on OnePlus `CPH2717` (`VS85TKXWK7UCVWXW`), and confirmed clean cold launch (`ReactNativeJS: Running "vr-head-movement-android"`, `PID 5634` stays open). Physical USB tracking, hotspot WebRTC video, and live ETS2 `1.62.2.1` camera checks remain **NOT VERIFIED** pending Steps 3–5.
 
 ## Summary of Fixes Across Tasks 1–6
 1. **Task 1 (`8d67de9`) — Windows Streaming Hardening**: Fixed stack-captured ICE callback lifetime in `WebRtcSender::HandleOffer` via `shared_ptr<GatherState>` and `weak_ptr<Impl>`, added safe HTTP `Content-Length` / 128 KiB request bounds rejecting malformed inputs with `400`/`413`, handled `SendH264Packet()` return value with distinct `Encoded` / `Sent` / `NotOpen/SendDrop` diagnostics, and added loopback HTTP validation tests.

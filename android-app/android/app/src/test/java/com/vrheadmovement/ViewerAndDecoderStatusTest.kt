@@ -1,5 +1,6 @@
 package com.vrheadmovement
 
+import com.facebook.react.soloader.OpenSourceMergedSoMapping
 import com.vrheadmovement.video.SurfaceLifecycleGuard
 import com.vrheadmovement.video.WebRtcStatsParser
 import org.junit.Assert.assertEquals
@@ -92,5 +93,12 @@ class ViewerAndDecoderStatusTest {
             listOf("attach:surface-1", "release", "attach:surface-2", "release"),
             events
         )
+    }
+
+    @Test
+    fun openSourceMergedSoMappingResolvesHermesExecutorToHermesTooling() {
+        assertEquals("hermestooling", OpenSourceMergedSoMapping.mapLibName("hermes_executor"))
+        assertEquals("hermestooling", OpenSourceMergedSoMapping.mapLibName("hermesinstancejni"))
+        assertEquals("reactnative", OpenSourceMergedSoMapping.mapLibName("reactnativejni"))
     }
 }

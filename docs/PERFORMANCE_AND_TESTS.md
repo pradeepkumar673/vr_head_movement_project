@@ -17,8 +17,8 @@
 ### Android TypeScript, Jest & Gradle Unit Tests
 - `tsc --noEmit`: **PASS** (`0` errors)
 - Jest (`settingsStore.test.ts`, `orientationMath.test.ts`, `vrNativeBridge.test.ts`): **PASS** (`3` suites, `6` tests)
-- Gradle `:app:testDebugUnitTest` (`RtpH264DepacketizerTest`, `SensorAndTransportTest`, `UsbTrackingProtocolTest`, `ViewerAndDecoderStatusTest`): **PASS** (`10` tests, `0` failures)
-- Gradle `:app:assembleDebug`: **PASS** (`app-debug.apk` built cleanly with bundled JS + `libjingle_peerconnection_so.so` and USB/sensor/viewer fixes)
+- Gradle `:app:testDebugUnitTest` (`RtpH264DepacketizerTest`, `SensorAndTransportTest`, `UsbTrackingProtocolTest`, `ViewerAndDecoderStatusTest`): **PASS** (`11` tests, `0` failures)
+- Gradle `:app:assembleDebug` + physical launch (`OnePlus CPH2717`, `arm64-v8a`, Android 16): **PASS** (`app-debug.apk` `151,584,116` bytes with `libhermestooling.so` + `libhermes.so`; `SoLoader.init(this, OpenSourceMergedSoMapping)` verified via cold launch `ReactNativeJS: Running "vr-head-movement-android"`, `0` `UnsatisfiedLinkError`)
 
 ## Unverified Physical Device / Live Game Criteria (`NOT VERIFIED`)
 - Physical Android phone hotspot WebRTC + `MediaCodec` + OpenGL ES rendering + 30-min thermal/memory soak: **NOT VERIFIED** (no phone connected).
