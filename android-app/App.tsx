@@ -6,6 +6,7 @@ import {
   Platform,
   SafeAreaView,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -206,6 +207,7 @@ export default function App(): React.JSX.Element {
 
   return (
     <SafeAreaView style={styles.container}>
+      <StatusBar barStyle="light-content" backgroundColor="#192130" />
       <View style={styles.navBar}>
         {(['HOME', 'SETTINGS', 'CALIBRATION'] as const).map((t) => (
           <TouchableOpacity
@@ -546,8 +548,11 @@ export default function App(): React.JSX.Element {
   );
 }
 
+const ANDROID_TOP_INSET =
+  Platform.OS === 'android' ? Math.max(StatusBar.currentHeight ?? 36, 36) + 12 : 0;
+
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#10141C' },
+  container: { flex: 1, backgroundColor: '#10141C', paddingTop: ANDROID_TOP_INSET },
   viewerContainer: { flex: 1, backgroundColor: '#000' },
   viewerOverlayTop: { position: 'absolute', top: 10, left: 16, right: 16, alignItems: 'center' },
   viewerOverlayBottom: {
