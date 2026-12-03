@@ -1,6 +1,7 @@
 # Build outputs
 windows-client/build/
 windows-client/out/
+dist/
 *.exe
 *.obj
 *.pdb
