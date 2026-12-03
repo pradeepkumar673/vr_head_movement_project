@@ -1,29 +1,28 @@
 # DEVELOPMENT HANDOVER SUMMARY
 
 ## Current step
-Prompt 7 of 12: Head Orientation, Calibration, and Comfort Controls
+Prompt 8 of 12: USB Head-Tracking Transport and Protocol
 
 ## Gate status
-**PASS (Math/unit tests, TypeScript, Kotlin sensors, Windows regressions; physical phone sensor test NOT VERIFIED)** — Jest unit tests (`orientationMath.test.ts` + `settingsStore.test.ts`, 5/5) and Windows CTest (2/2) pass. Physical phone sensor test is **NOT VERIFIED** (phone not connected).
+**PASS (USB protocol/validation unit tests, C++/Kotlin transport, Debug/Release builds; real USB cable test NOT VERIFIED)** — `UsbProtocolTest` (Debug & Release), `EncoderAndRtpTest`, `RingBufferTest`, `tsc --noEmit`, and Jest (5/5) all pass. Real USB cable packet test is **NOT VERIFIED** (phone not connected).
 
 ## Completed functionality
-- Implemented `OrientationProcessor` in both TypeScript (`src/tracking/orientationMath.ts`) and Kotlin (`tracking/OrientationProcessor.kt`): neutral calibration, immediate recenter, wraparound across `±180°`, dead zone, exponential smoothing, safe axis clamps (`±160°` yaw, `±85°` pitch, `±45°` roll), direct 1:1 and sensitivity (`0.5–3.0`) modes, and stale timestamp rejection.
-- Implemented `HeadSensorTracker.kt` (`SensorManager` Rotation Vector / Game Rotation Vector / Gyroscope on dedicated `HandlerThread`).
-- Documented coordinate conventions and 36-byte USB packet protocol in `docs/TRACKING_PROTOCOL.md`.
+- Implemented `UsbTrackingValidator` and `UsbTrackingReceiver` (`windows-client/include/vr/usb_tracking_receiver.hpp`, `src/usb_tracking_receiver.cpp`) bound to `127.0.0.1:27183` (ADB-over-USB forward), validating 36-byte CRC-32 packets, rejecting bad magic/version/CRC/NaN/out-of-range/duplicate/out-of-order/stale packets, handling `uint32` sequence wraparound, and invoking `onDisconnect` to neutralize game inputs.
+- Implemented `UsbTrackingServer.kt` on Android (`127.0.0.1:27183`).
+- Added `test_usb_protocol.cpp` (`UsbProtocolTest`).
 
 ## Files created/modified
-- `android-app/src/tracking/orientationMath.ts`
-- `android-app/__tests__/orientationMath.test.ts`
-- `android-app/android/app/src/main/java/com/vrheadmovement/tracking/OrientationProcessor.kt`
-- `android-app/android/app/src/main/java/com/vrheadmovement/tracking/HeadSensorTracker.kt`
-- `docs/TRACKING_PROTOCOL.md`
+- `windows-client/include/vr/usb_tracking_receiver.hpp`
+- `windows-client/src/usb_tracking_receiver.cpp`
+- `windows-client/tests/test_usb_protocol.cpp`
+- `windows-client/CMakeLists.txt`
+- `android-app/android/app/src/main/java/com/vrheadmovement/usb/UsbTrackingServer.kt`
 - `docs/HANDOVER.md`
 
 ## Tests with expected/actual outcomes
-- `npm run typecheck`: **PASS** (0 errors).
-- `npm test` (`orientationMath.test.ts`, `settingsStore.test.ts`): **PASS** (5/5 tests).
-- Windows CTest (`RingBufferTest`, `EncoderAndRtpTest`): **PASS** (2/2).
-- Physical phone sensor rotation check: **NOT VERIFIED** (phone not connected).
+- `RingBufferTest`, `EncoderAndRtpTest`, `UsbProtocolTest` (Debug & Release): **PASS** (3/3).
+- `npm run typecheck` & `npm test`: **PASS** (5/5).
+- Real USB cable unplug/replug test: **NOT VERIFIED** (phone not connected).
 
 ## Pending tasks
-- Prompt 8: USB Head-Tracking Transport and Protocol.
+- Prompt 9: ETS2 Camera Bridge and Shared Normal Monitor.

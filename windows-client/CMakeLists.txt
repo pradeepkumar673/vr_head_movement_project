@@ -11,6 +11,7 @@ add_library(vr_core STATIC
     src/preview_window.cpp
     src/h264_encoder.cpp
     src/webrtc_sender.cpp
+    src/usb_tracking_receiver.cpp
 )
 
 target_include_directories(vr_core PUBLIC
@@ -49,3 +50,7 @@ add_test(NAME RingBufferTest COMMAND test_ring_buffer)
 add_executable(test_encoder_and_rtp tests/test_encoder_and_rtp.cpp)
 target_link_libraries(test_encoder_and_rtp PRIVATE vr_core)
 add_test(NAME EncoderAndRtpTest COMMAND test_encoder_and_rtp)
+
+add_executable(test_usb_protocol tests/test_usb_protocol.cpp)
+target_link_libraries(test_usb_protocol PRIVATE vr_core)
+add_test(NAME UsbProtocolTest COMMAND test_usb_protocol)
