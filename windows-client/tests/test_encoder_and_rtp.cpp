@@ -311,13 +311,14 @@ int main() {
     std::string unpairOk = HttpPostLocal(18088, "/unpair", "TEST1234", "{}");
     CHECK(unpairOk.find("200 OK") != std::string::npos);
 
-    // 6. Verify reconnect after /unpair works cleanly with a new PeerConnection
+    // 6. Verify Android-style offer (mid="0", VP8=96, H264=102) negotiates cleanly after /unpair and delivers SRTP frames
     {
         auto rxPc2 = std::make_shared<rtc::PeerConnection>(rxCfg);
         std::mutex mu2;
         std::condition_variable cv2;
         bool gather2 = false;
         bool conn2 = false;
+        std::atomic<int> pkts2{ 0 };
         rxPc2->onGatheringStateChange([&](rtc::PeerConnection::GatheringState gs) {
             if (gs == rtc::PeerConnection::GatheringState::Complete) {
                 std::lock_guard<std::mutex> lk(mu2);
@@ -332,8 +333,11 @@ int main() {
                 cv2.notify_all();
             }
         });
-        auto rxTrack2 = rxPc2->addTrack(rxMedia);
-        (void)rxTrack2;
+        rtc::Description::Video androidStyleMedia("0", rtc::Description::Direction::RecvOnly);
+        androidStyleMedia.addVP8Codec(96);
+        androidStyleMedia.addH264Codec(102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f");
+        auto rxTrack2 = rxPc2->addTrack(androidStyleMedia);
+        rxTrack2->onMessage([&](rtc::binary) { pkts2.fetch_add(1); }, nullptr);
         rxPc2->setLocalDescription(rtc::Description::Type::Offer);
         {
             std::unique_lock<std::mutex> lk(mu2);
@@ -349,13 +353,27 @@ int main() {
         }
         std::string resp2 = HttpPostLocal(18088, "/offer", "TEST1234", "{\"type\":\"offer\",\"sdp\":\"" + esc2 + "\"}");
         CHECK(resp2.find("200 OK") != std::string::npos);
-        rxPc2->setRemoteDescription(rtc::Description(ExtractAnswerSdp(resp2), rtc::Description::Type::Answer));
+        CHECK(resp2.find("\"payloadType\":102") != std::string::npos);
+        std::string ans2 = ExtractAnswerSdp(resp2);
+        CHECK(ans2.find("a=mid:0") != std::string::npos);
+        rxPc2->setRemoteDescription(rtc::Description(ans2, rtc::Description::Type::Answer));
         {
             std::unique_lock<std::mutex> lk(mu2);
             CHECK(cv2.wait_for(lk, std::chrono::seconds(10), [&]() { return conn2; }));
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         CHECK(sender.ConsumeKeyframeRequest());
+        CHECK(encoder.RequestKeyFrame());
+        for (int f = 0; f < 5; ++f) {
+            vr::EncodedPacket pkt2;
+            CHECK(encoder.EncodeBGRA(bgra.data(), ecfg.width * 4, (30 + f) * 33333LL, pkt2));
+            if (!pkt2.annexBData.empty()) {
+                sender.SendH264Packet(pkt2);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(pkts2.load() > 0);
         rxPc2->close();
     }
 

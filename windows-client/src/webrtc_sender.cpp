@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <optional>
 #include <random>
 #include <sstream>
 
@@ -349,6 +350,56 @@ bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& o
     auto impl = impl_;
     impl->ClosePeer();
 
+    std::string videoMid = "video";
+    int h264Pt = 96;
+    std::optional<std::string> h264Profile;
+    try {
+        rtc::Description parsedRemote(offerSdp, rtc::Description::Type::Offer);
+        for (int i = 0; i < parsedRemote.mediaCount(); ++i) {
+            auto entry = parsedRemote.media(i);
+            if (!std::holds_alternative<rtc::Description::Media*>(entry)) continue;
+            auto* m = std::get<rtc::Description::Media*>(entry);
+            if (!m || m->type() != "video" || m->isRemoved()) continue;
+
+            if (!m->mid().empty()) videoMid = m->mid();
+            int fallbackPt = -1;
+            std::optional<std::string> fallbackFmtp;
+            for (int pt : m->payloadTypes()) {
+                const auto* rmap = m->rtpMap(pt);
+                if (!rmap) continue;
+                std::string fmt = rmap->format;
+                std::transform(fmt.begin(), fmt.end(), fmt.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+                if (fmt != "h264") continue;
+
+                std::optional<std::string> fmtpOpt;
+                if (!rmap->fmtps.empty()) fmtpOpt = rmap->fmtps.front();
+                bool hasMode1 = fmtpOpt.has_value() && fmtpOpt->find("packetization-mode=1") != std::string::npos;
+                if (hasMode1) {
+                    h264Pt = pt;
+                    h264Profile = fmtpOpt;
+                    fallbackPt = pt;
+                    break;
+                }
+                if (fallbackPt < 0) {
+                    fallbackPt = pt;
+                    fallbackFmtp = fmtpOpt;
+                }
+            }
+            if (fallbackPt >= 0 && !h264Profile.has_value()) {
+                h264Pt = fallbackPt;
+                h264Profile = fallbackFmtp;
+            }
+            break;
+        }
+    } catch (const std::exception& ex) {
+        std::lock_guard<std::mutex> lock(impl->peerMu);
+        impl->lastError = std::string("Invalid remote SDP offer: ") + ex.what();
+        LogError("WebRtcSender", impl->lastError);
+        return false;
+    }
+
     rtc::Configuration config;
     // Local-only: empty iceServers (host candidates only, no public STUN/TURN relays)
     config.iceServers.clear();
@@ -410,14 +461,18 @@ bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& o
         }
     });
 
-    // Attach H.264 SendOnly video track matching standard WebRTC media pipeline
-    rtc::Description::Video media("video", rtc::Description::Direction::SendOnly);
-    media.addH264Codec(96);
+    // Attach H.264 SendOnly video track matching the remote offer's mid and H.264 payload type
+    rtc::Description::Video media(videoMid, rtc::Description::Direction::SendOnly);
+    if (h264Profile.has_value()) {
+        media.addH264Codec(h264Pt, h264Profile);
+    } else {
+        media.addH264Codec(h264Pt);
+    }
     media.addSSRC(impl->ssrc, "vr-video", "vr-stream", "vr-video-track");
 
     auto track = pc->addTrack(media);
     auto rtpConfig = std::make_shared<rtc::RtpPacketizationConfig>(
-        impl->ssrc, "vr-video", 96, rtc::H264RtpPacketizer::defaultClockRate);
+        impl->ssrc, "vr-video", static_cast<uint8_t>(h264Pt), rtc::H264RtpPacketizer::defaultClockRate);
     auto packetizer = std::make_shared<rtc::H264RtpPacketizer>(
         rtc::H264RtpPacketizer::Separator::LongStartSequence, rtpConfig, 1180);
     auto srReporter = std::make_shared<rtc::RtcpSrReporter>(rtpConfig);
@@ -425,7 +480,7 @@ bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& o
     packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>());
     track->setMediaHandler(packetizer);
 
-    track->onOpen([weakImpl]() {
+    track->onOpen([weakImpl, videoMid, h264Pt]() {
         auto self = weakImpl.lock();
         if (!self || !self->alive.load()) return;
         {
@@ -433,7 +488,7 @@ bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& o
             self->trackOpen = true;
         }
         self->keyframeNeeded.store(true);
-        LogInfo("WebRtcSender", "WebRTC H.264 SRTP video track OPEN");
+        LogInfo("WebRtcSender", "WebRTC H.264 SRTP video track OPEN (mid=" + videoMid + ", pt=" + std::to_string(h264Pt) + ")");
     });
     track->onClosed([weakImpl]() {
         auto self = weakImpl.lock();
@@ -485,7 +540,7 @@ bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& o
     }
 
     std::string answerSdp = std::string(*localDesc);
-    outAnswerJson = "{\"type\":\"answer\",\"sdp\":\"" + JsonEscape(answerSdp) + "\",\"codec\":\"H264\",\"payloadType\":96}";
+    outAnswerJson = "{\"type\":\"answer\",\"sdp\":\"" + JsonEscape(answerSdp) + "\",\"codec\":\"H264\",\"payloadType\":" + std::to_string(h264Pt) + "}";
     return true;
 }
 
