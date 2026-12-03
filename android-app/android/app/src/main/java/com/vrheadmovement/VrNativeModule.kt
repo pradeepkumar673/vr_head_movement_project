@@ -62,6 +62,7 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
 
     @ReactMethod
     fun getHardwareStatus(promise: Promise) {
+        webrtcClient.refreshStats()
         val detectedMode = sensorTracker.detectSensorMode()
         val dec = webrtcClient.decoderInfo
         val err = webrtcClient.lastError ?: lastError
@@ -74,6 +75,11 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
             putString("streamState", webrtcClient.streamState)
             if (dec != null) putString("decoderName", dec.name) else putNull("decoderName")
             putBoolean("isHardwareDecoder", dec?.isHardware == true)
+            putString("decoderSource", webrtcClient.decoderSource)
+            putDouble("framesDecoded", webrtcClient.framesDecoded.toDouble())
+            putDouble("framesRendered", webrtcClient.framesRendered.toDouble())
+            putInt("videoWidth", webrtcClient.videoWidth)
+            putInt("videoHeight", webrtcClient.videoHeight)
             putBoolean("sensorAvailable", detectedMode != "UNAVAILABLE")
             putString("sensorMode", detectedMode)
             putBoolean("trackingActive", sensorTracker.trackingActive)
@@ -82,10 +88,9 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
         promise.resolve(map)
     }
 
-    @ReactMethod
-    fun startTracking(settings: ReadableMap, promise: Promise) {
+    private fun parseTrackingConfig(settings: ReadableMap): TrackingConfig {
         val mode = if (settings.hasKey("mode")) settings.getString("mode") else "DIRECT_1_TO_1"
-        sensorTracker.config = TrackingConfig(
+        return TrackingConfig(
             directMode = mode != "SENSITIVITY",
             yawSensitivity = if (settings.hasKey("yawSensitivity")) settings.getDouble("yawSensitivity").toFloat() else 1.0f,
             pitchSensitivity = if (settings.hasKey("pitchSensitivity")) settings.getDouble("pitchSensitivity").toFloat() else 1.0f,
@@ -96,6 +101,17 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
             invertPitch = settings.hasKey("invertPitch") && settings.getBoolean("invertPitch"),
             invertRoll = settings.hasKey("invertRoll") && settings.getBoolean("invertRoll")
         )
+    }
+
+    @ReactMethod
+    fun updateTrackingSettings(settings: ReadableMap, promise: Promise) {
+        sensorTracker.config = parseTrackingConfig(settings)
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun startTracking(settings: ReadableMap, promise: Promise) {
+        sensorTracker.config = parseTrackingConfig(settings)
         usbServer.start()
         val started = sensorTracker.start()
         if (!started) {

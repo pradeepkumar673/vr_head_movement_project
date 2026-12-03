@@ -4,6 +4,7 @@ import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.opengl.Matrix
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -30,8 +31,6 @@ class DuplicatedMonoRenderer(
     private val onSurfaceReady: (Surface) -> Unit
 ) : GLSurfaceView.Renderer {
 
-    @Volatile var params: OpticalParams = OpticalParams()
-
     private var programId = 0
     private var oesTextureId = 0
     private var surfaceTexture: SurfaceTexture? = null
@@ -42,18 +41,20 @@ class DuplicatedMonoRenderer(
     private var surfaceHeight = 1080
 
     // Pre-allocated buffers (zero per-frame allocations)
+    private val texMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
         .order(ByteOrder.nativeOrder())
         .asFloatBuffer()
         .put(floatArrayOf(
-            -1f, -1f, 0f, 1f,
-             1f, -1f, 1f, 1f,
-            -1f,  1f, 0f, 0f,
-             1f,  1f, 1f, 0f
+            -1f, -1f, 0f, 0f,
+             1f, -1f, 1f, 0f,
+            -1f,  1f, 0f, 1f,
+             1f,  1f, 1f, 1f
         )).apply { position(0) }
 
     private var aPosLoc = 0
     private var aUvLoc = 0
+    private var uTexMatrixLoc = 0
     private var uK1Loc = 0
     private var uK2Loc = 0
     private var uScaleLoc = 0
@@ -62,10 +63,12 @@ class DuplicatedMonoRenderer(
     private var uShowGridLoc = 0
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        release()
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         programId = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
         aPosLoc = GLES20.glGetAttribLocation(programId, "aPos")
         aUvLoc = GLES20.glGetAttribLocation(programId, "aUv")
+        uTexMatrixLoc = GLES20.glGetUniformLocation(programId, "uTexMatrix")
         uK1Loc = GLES20.glGetUniformLocation(programId, "uK1")
         uK2Loc = GLES20.glGetUniformLocation(programId, "uK2")
         uScaleLoc = GLES20.glGetUniformLocation(programId, "uScale")
@@ -94,14 +97,17 @@ class DuplicatedMonoRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        if (frameAvailable.compareAndSet(true, false)) {
-            surfaceTexture?.updateTexImage()
+        val st = surfaceTexture
+        if (st != null && frameAvailable.compareAndSet(true, false)) {
+            st.updateTexImage()
+            st.getTransformMatrix(texMatrix)
         }
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(programId)
 
         val p = HeadsetRenderBridge.opticalParams
+        GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
         GLES20.glUniform1f(uK1Loc, p.k1)
         GLES20.glUniform1f(uK2Loc, p.k2)
         GLES20.glUniform1f(uScaleLoc, p.scale)
@@ -133,10 +139,16 @@ class DuplicatedMonoRenderer(
     }
 
     fun release() {
+        frameAvailable.set(false)
         outputSurface?.release()
         outputSurface = null
         surfaceTexture?.release()
         surfaceTexture = null
+        if (oesTextureId != 0) {
+            val tex = intArrayOf(oesTextureId)
+            GLES20.glDeleteTextures(1, tex, 0)
+            oesTextureId = 0
+        }
     }
 
     private fun buildProgram(vs: String, fs: String): Int {
@@ -172,6 +184,7 @@ class DuplicatedMonoRenderer(
             precision mediump float;
             varying vec2 vUv;
             uniform samplerExternalOES uTex;
+            uniform mat4 uTexMatrix;
             uniform float uK1;
             uniform float uK2;
             uniform float uScale;
@@ -198,7 +211,8 @@ class DuplicatedMonoRenderer(
                     return;
                 }
 
-                vec4 col = texture2D(uTex, uv);
+                vec2 mappedUv = (uTexMatrix * vec4(uv, 0.0, 1.0)).xy;
+                vec4 col = texture2D(uTex, mappedUv);
                 gl_FragColor = vec4(col.rgb * uBrightness, 1.0);
             }
         """

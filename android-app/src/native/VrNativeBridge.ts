@@ -9,6 +9,11 @@ export interface HardwareStatus {
   streamState: SubsystemState;
   decoderName: string | null;
   isHardwareDecoder: boolean;
+  decoderSource: 'WEBRTC_ACTIVE' | 'CAPABILITY_PROBE' | 'NONE';
+  framesDecoded: number;
+  framesRendered: number;
+  videoWidth: number;
+  videoHeight: number;
   sensorAvailable: boolean;
   sensorMode: 'ROTATION_VECTOR' | 'GAME_ROTATION_VECTOR' | 'GYROSCOPE_FALLBACK' | 'UNAVAILABLE';
   trackingActive: boolean;
@@ -40,6 +45,7 @@ export interface LensSettings {
 export interface VrNativeModuleSpec {
   getHardwareStatus(): Promise<HardwareStatus>;
   startTracking(settings: TrackingSettings): Promise<boolean>;
+  updateTrackingSettings(settings: TrackingSettings): Promise<void>;
   stopTracking(): Promise<void>;
   recenterOrientation(): Promise<void>;
   startVideoStream(pcHostIp: string, signalingPort: number, pairingToken: string): Promise<boolean>;
@@ -69,6 +75,11 @@ export function createDisconnectedStatus(reason = 'Native Android module unavail
     streamState: 'DISCONNECTED',
     decoderName: null,
     isHardwareDecoder: false,
+    decoderSource: 'NONE',
+    framesDecoded: 0,
+    framesRendered: 0,
+    videoWidth: 0,
+    videoHeight: 0,
     sensorAvailable: false,
     sensorMode: 'UNAVAILABLE',
     trackingActive: false,

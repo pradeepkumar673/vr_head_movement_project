@@ -21,13 +21,14 @@ class VrHeadsetViewManager : SimpleViewManager<GLSurfaceView>() {
     }
 
     override fun onDropViewInstance(view: GLSurfaceView) {
+        view.onPause()
         HeadsetRenderBridge.setSurface(null)
         (view.tag as? DuplicatedMonoRenderer)?.release()
         super.onDropViewInstance(view)
     }
 
     @ReactProp(name = "showTestGrid")
-    fun setShowTestGrid(view: GLSurfaceView, show: Boolean) {
+    fun setShowTestGrid(@Suppress("UNUSED_PARAMETER") view: GLSurfaceView, show: Boolean) {
         val cur = HeadsetRenderBridge.opticalParams
         HeadsetRenderBridge.updateOpticalParams(cur.copy(showTestGrid = show))
     }

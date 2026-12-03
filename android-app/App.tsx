@@ -123,6 +123,7 @@ export default function App(): React.JSX.Element {
     setSettings(next);
     if (nativeMod) {
       await nativeMod.updateLensSettings(next.lens);
+      await nativeMod.updateTrackingSettings(next.tracking);
     }
     await savePersistedSettings(nativeMod, next);
   };
@@ -174,7 +175,7 @@ export default function App(): React.JSX.Element {
             Duplicated mono: same image to both eyes; no true stereoscopic depth.
           </Text>
           <Text style={styles.viewerSub}>
-            WebRTC: {status.streamState} | Decoder: {status.decoderName ?? 'None'} ({status.isHardwareDecoder ? 'HW' : 'SW'}) | Tracking: {status.trackingActive ? status.sensorMode : 'OFF'}
+            WebRTC: {status.streamState} | Decoder ({status.decoderSource === 'WEBRTC_ACTIVE' ? 'Active' : 'Probe'}): {status.decoderName ?? 'None'} ({status.isHardwareDecoder ? 'HW' : 'SW'}) | Frames: {status.framesRendered} ({status.videoWidth}x{status.videoHeight}) | Tracking: {status.trackingActive ? status.sensorMode : 'OFF'}
           </Text>
         </View>
         <View style={styles.viewerOverlayBottom}>
@@ -227,7 +228,8 @@ export default function App(): React.JSX.Element {
               USB Tracking: {status.usbConnected ? `Connected (${status.usbMode})` : 'Disconnected'}{'\n'}
               Tracking Active: {status.trackingActive ? `Yes (${status.sensorMode})` : `No (${status.sensorMode})`}{'\n'}
               WebRTC Stream: {status.streamState}{'\n'}
-              Decoder: {status.decoderName ?? 'None'} ({status.isHardwareDecoder ? 'HW' : 'SW/None'}){'\n'}
+              Video Frames: {status.framesRendered} rendered / {status.framesDecoded} decoded ({status.videoWidth}x{status.videoHeight}){'\n'}
+              Decoder ({status.decoderSource}): {status.decoderName ?? 'None'} ({status.isHardwareDecoder ? 'HW' : 'SW/None'}){'\n'}
               Error: {status.lastError ?? 'None'}
             </Text>
 

@@ -16,9 +16,9 @@
 
 ### Android TypeScript, Jest & Gradle Unit Tests
 - `tsc --noEmit`: **PASS** (`0` errors)
-- Jest (`settingsStore.test.ts`, `orientationMath.test.ts`): **PASS** (`2` suites, `5` tests)
-- Gradle `:app:testDebugUnitTest` (`RtpH264DepacketizerTest`, `SensorAndTransportTest`): **PASS** (`5` tests, `0` failures)
-- Gradle `:app:assembleDebug`: **PASS** (`app-debug.apk`, `151,545,204` bytes with bundled JS + `libjingle_peerconnection_so.so`)
+- Jest (`settingsStore.test.ts`, `orientationMath.test.ts`, `vrNativeBridge.test.ts`): **PASS** (`3` suites, `6` tests)
+- Gradle `:app:testDebugUnitTest` (`RtpH264DepacketizerTest`, `SensorAndTransportTest`, `ViewerAndDecoderStatusTest`): **PASS** (`8` tests, `0` failures)
+- Gradle `:app:assembleDebug`: **PASS** (`app-debug.apk` built cleanly with bundled JS + `libjingle_peerconnection_so.so` and `SurfaceLifecycleGuard`/`WebRtcStatsParser` fixes)
 
 ## Unverified Physical Device / Live Game Criteria (`NOT VERIFIED`)
 - Physical Android phone hotspot WebRTC + `MediaCodec` + OpenGL ES rendering + 30-min thermal/memory soak: **NOT VERIFIED** (no phone connected).

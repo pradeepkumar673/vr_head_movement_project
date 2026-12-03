@@ -32,18 +32,65 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
+ * Coordinates safe attach/detach/teardown of Surface <-> EglRenderer without races.
+ */
+internal class SurfaceLifecycleGuard<T : Any>(
+    private val isSurfaceValid: (T) -> Boolean
+) {
+    private val lock = Any()
+    private var attachedSurface: T? = null
+    private var rendererActive = false
+
+    fun onRendererReady() {
+        synchronized(lock) { rendererActive = true }
+    }
+
+    fun attachOrUpdate(
+        surface: T?,
+        releasePrevious: () -> Unit,
+        attachNew: (T) -> Unit
+    ) {
+        synchronized(lock) {
+            if (!rendererActive) return
+            if (attachedSurface === surface) return
+            if (attachedSurface != null) {
+                releasePrevious()
+                attachedSurface = null
+            }
+            if (surface != null && isSurfaceValid(surface)) {
+                attachNew(surface)
+                attachedSurface = surface
+            }
+        }
+    }
+
+    fun onRendererStopping(releasePrevious: () -> Unit) {
+        synchronized(lock) {
+            rendererActive = false
+            if (attachedSurface != null) {
+                releasePrevious()
+                attachedSurface = null
+            }
+        }
+    }
+
+    fun currentSurface(): T? = synchronized(lock) { attachedSurface }
+}
+
+/**
  * Real WebRTC receiver using org.webrtc (io.github.webrtc-sdk:android) with local-only ICE,
- * hardware MediaCodec H.264 decoding, and direct EglRenderer output onto DuplicatedMonoRenderer's Surface.
+ * MediaCodec H.264 decoding, and direct EglRenderer output onto DuplicatedMonoRenderer's Surface.
  */
 class WebRtcVideoClient(private val context: Context) {
 
     private val running = AtomicBoolean(false)
+    private val surfaceGuard = SurfaceLifecycleGuard<Surface> { it.isValid }
     private var workerThread: Thread? = null
-    private var eglBase: EglBase? = null
-    private var factory: PeerConnectionFactory? = null
-    private var peerConnection: PeerConnection? = null
-    private var eglRenderer: EglRenderer? = null
-    private var currentSurface: Surface? = null
+    @Volatile private var activeHttpConn: HttpURLConnection? = null
+    @Volatile private var eglBase: EglBase? = null
+    @Volatile private var factory: PeerConnectionFactory? = null
+    @Volatile private var peerConnection: PeerConnection? = null
+    @Volatile private var eglRenderer: EglRenderer? = null
     private val hardwareProbe = HardwareH264Decoder()
 
     @Volatile var streamState: String = "DISCONNECTED"
@@ -52,7 +99,15 @@ class WebRtcVideoClient(private val context: Context) {
         private set
     @Volatile var framesRendered: Long = 0
         private set
+    @Volatile var framesDecoded: Long = 0
+        private set
+    @Volatile var videoWidth: Int = 0
+        private set
+    @Volatile var videoHeight: Int = 0
+        private set
     @Volatile var decoderInfo: DecoderSelection? = null
+        private set
+    @Volatile var decoderSource: String = "NONE" // "WEBRTC_ACTIVE" | "CAPABILITY_PROBE" | "NONE"
         private set
 
     private val surfaceListener: (Surface?) -> Unit = { surface ->
@@ -61,15 +116,35 @@ class WebRtcVideoClient(private val context: Context) {
 
     private fun attachSurface(surface: Surface?) {
         val renderer = eglRenderer ?: return
-        if (currentSurface === surface) return
-        if (currentSurface != null) {
-            val done = CountDownLatch(1)
-            renderer.releaseEglSurface { done.countDown() }
-            done.await(500, TimeUnit.MILLISECONDS)
-        }
-        currentSurface = surface
-        if (surface != null) {
-            renderer.createEglSurface(surface)
+        surfaceGuard.attachOrUpdate(
+            surface = surface,
+            releasePrevious = {
+                val done = CountDownLatch(1)
+                renderer.releaseEglSurface { done.countDown() }
+                done.await(500, TimeUnit.MILLISECONDS)
+            },
+            attachNew = { validSurface ->
+                renderer.createEglSurface(validSurface)
+            }
+        )
+    }
+
+    fun refreshStats() {
+        val pc = peerConnection ?: return
+        if (!running.get()) return
+        try {
+            pc.getStats { report ->
+                val active = WebRtcStatsParser.extractInboundVideoStats(report) ?: return@getStats
+                framesDecoded = active.framesDecoded
+                if (active.frameWidth > 0) videoWidth = active.frameWidth
+                if (active.frameHeight > 0) videoHeight = active.frameHeight
+                if (!active.decoderImplementation.isNullOrBlank()) {
+                    val isHw = WebRtcStatsParser.isLikelyHardwareImplementation(active.decoderImplementation)
+                    decoderInfo = DecoderSelection(active.decoderImplementation, isHw)
+                    decoderSource = "WEBRTC_ACTIVE"
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -85,7 +160,13 @@ class WebRtcVideoClient(private val context: Context) {
         streamState = "CONNECTING"
         lastError = null
         framesRendered = 0
-        decoderInfo = hardwareProbe.selectBestH264Decoder()
+        framesDecoded = 0
+        videoWidth = 0
+        videoHeight = 0
+
+        val probed = hardwareProbe.selectBestH264Decoder()
+        decoderInfo = probed
+        decoderSource = if (probed != null) "CAPABILITY_PROBE" else "NONE"
 
         workerThread = Thread({
             try {
@@ -100,6 +181,7 @@ class WebRtcVideoClient(private val context: Context) {
                     init(egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
                 }
                 eglRenderer = renderer
+                surfaceGuard.onRendererReady()
                 HeadsetRenderBridge.addSurfaceListener(surfaceListener)
 
                 val decFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
@@ -148,7 +230,12 @@ class WebRtcVideoClient(private val context: Context) {
                         val track = receiver.track()
                         if (track is VideoTrack) {
                             track.addSink(VideoSink { frame: VideoFrame ->
+                                if (!running.get()) return@VideoSink
                                 framesRendered++
+                                if (videoWidth == 0 || videoHeight == 0) {
+                                    videoWidth = frame.rotatedWidth
+                                    videoHeight = frame.rotatedHeight
+                                }
                                 eglRenderer?.onFrame(frame)
                             })
                         }
@@ -197,6 +284,7 @@ class WebRtcVideoClient(private val context: Context) {
 
                 offerLatch.await(3, TimeUnit.SECONDS)
                 gatherLatch.await(3, TimeUnit.SECONDS)
+                if (!running.get()) return@Thread
 
                 val localOffer = pc.localDescription ?: createdOffer
                 if (localOffer == null || sdpError != null) {
@@ -205,7 +293,6 @@ class WebRtcVideoClient(private val context: Context) {
                     return@Thread
                 }
 
-                // Local HTTP signaling with X-VR-Token
                 val reqJson = JSONObject().apply {
                     put("type", "offer")
                     put("sdp", localOffer.description)
@@ -220,14 +307,16 @@ class WebRtcVideoClient(private val context: Context) {
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("X-VR-Token", pairingToken)
                 }
+                activeHttpConn = conn
                 OutputStreamWriter(conn.outputStream).use { it.write(reqJson) }
 
                 val code = conn.responseCode
-                val respText = BufferedReader(
-                    InputStreamReader(if (code in 200..299) conn.inputStream else conn.errorStream)
-                ).use { it.readText() }
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val respText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() } } ?: ""
                 conn.disconnect()
+                activeHttpConn = null
 
+                if (!running.get()) return@Thread
                 if (code != 200) {
                     streamState = "ERROR"
                     lastError = when (code) {
@@ -282,7 +371,23 @@ class WebRtcVideoClient(private val context: Context) {
         running.set(false)
         HeadsetRenderBridge.removeSurfaceListener(surfaceListener)
         try {
-            attachSurface(null)
+            activeHttpConn?.disconnect()
+            activeHttpConn = null
+        } catch (_: Exception) {}
+
+        // Join signaling/setup worker BEFORE disposing PeerConnection/EglBase
+        workerThread?.join(1500)
+        workerThread = null
+
+        val renderer = eglRenderer
+        surfaceGuard.onRendererStopping {
+            if (renderer != null) {
+                val done = CountDownLatch(1)
+                renderer.releaseEglSurface { done.countDown() }
+                done.await(500, TimeUnit.MILLISECONDS)
+            }
+        }
+        try {
             peerConnection?.close()
             peerConnection?.dispose()
             peerConnection = null
@@ -293,8 +398,7 @@ class WebRtcVideoClient(private val context: Context) {
             eglBase?.release()
             eglBase = null
         } catch (_: Exception) {}
-        workerThread?.join(500)
-        workerThread = null
+
         if (streamState != "ERROR") {
             streamState = "DISCONNECTED"
         }
