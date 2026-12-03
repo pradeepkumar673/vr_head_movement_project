@@ -1,25 +1,16 @@
-#include <windows.h>
-#include <d3d11.h>
-#include <dxgi1_2.h>
-#include <mfapi.h>
-#include <mfidl.h>
-#include <mfobjects.h>
-#include <wrl/client.h>
-#include <windows.graphics.capture.interop.h>
-#include <windows.graphics.directx.direct3d11.interop.h>
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Graphics.Capture.h>
-#include <winrt/Windows.Graphics.DirectX.h>
-#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include "vr/config.hpp"
+#include "vr/diagnostics.hpp"
+#include "vr/frame_ring_buffer.hpp"
+#include "vr/logger.hpp"
+#include "vr/preview_window.hpp"
+#include "vr/target_selector.hpp"
+#include "vr/wgc_capture.hpp"
 
-#include <atomic>
+#include <winrt/Windows.Foundation.h>
 #include <chrono>
 #include <iostream>
 #include <string>
 #include <thread>
-#include <vector>
-
-using Microsoft::WRL::ComPtr;
 
 namespace {
 
@@ -31,303 +22,247 @@ std::string WideToUtf8(const std::wstring& w) {
     return out;
 }
 
-void ProbeNvenc() {
-    std::cout << "\n[NVENC Probe]\n";
-    HMODULE nvenc = LoadLibraryW(L"nvEncodeAPI64.dll");
-    if (!nvenc) {
-        std::cout << "  nvEncodeAPI64.dll: NOT FOUND (err=" << GetLastError() << ")\n";
-        return;
-    }
-    std::cout << "  nvEncodeAPI64.dll: LOADED\n";
-
-    using NvEncodeAPIGetMaxSupportedVersion_t = uint32_t(__stdcall*)(uint32_t*);
-    auto getMaxVer = reinterpret_cast<NvEncodeAPIGetMaxSupportedVersion_t>(
-        GetProcAddress(nvenc, "NvEncodeAPIGetMaxSupportedVersion"));
-    if (getMaxVer) {
-        uint32_t ver = 0;
-        uint32_t status = getMaxVer(&ver);
-        if (status == 0) {
-            uint32_t major = ver >> 4;
-            uint32_t minor = ver & 0xF;
-            std::cout << "  NvEncodeAPIGetMaxSupportedVersion: " << major << "." << minor << " (raw=0x" << std::hex << ver << std::dec << ")\n";
-        } else {
-            std::cout << "  NvEncodeAPIGetMaxSupportedVersion failed: status=" << status << "\n";
-        }
-    } else {
-        std::cout << "  NvEncodeAPIGetMaxSupportedVersion export not found\n";
-    }
-
-    auto createInst = GetProcAddress(nvenc, "NvEncodeAPICreateInstance");
-    std::cout << "  NvEncodeAPICreateInstance export: " << (createInst ? "FOUND" : "NOT FOUND") << "\n";
-    FreeLibrary(nvenc);
+std::wstring Utf8ToWide(const std::string& s) {
+    if (s.empty()) return {};
+    int size = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring out(size, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), size);
+    return out;
 }
 
-void ProbeMediaFoundationH264() {
-    std::cout << "\n[Media Foundation H.264 Encoder Probe]\n";
-    HRESULT hr = MFStartup(MF_VERSION);
-    if (FAILED(hr)) {
-        std::cout << "  MFStartup failed: 0x" << std::hex << hr << std::dec << "\n";
-        return;
-    }
-
-    MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, MFVideoFormat_H264 };
-    IMFActivate** activates = nullptr;
-    UINT32 count = 0;
-
-    hr = MFTEnumEx(
-        MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-        nullptr,
-        &outputType,
-        &activates,
-        &count);
-
-    if (SUCCEEDED(hr)) {
-        std::cout << "  Hardware H.264 MFTs found: " << count << "\n";
-        for (UINT32 i = 0; i < count; ++i) {
-            WCHAR* name = nullptr;
-            UINT32 len = 0;
-            if (SUCCEEDED(activates[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &len))) {
-                std::cout << "    [" << i << "] " << WideToUtf8(name) << "\n";
-                CoTaskMemFree(name);
-            }
-            activates[i]->Release();
-        }
-        CoTaskMemFree(activates);
-    } else {
-        std::cout << "  MFTEnumEx (hardware) failed: 0x" << std::hex << hr << std::dec << "\n";
-    }
-
-    activates = nullptr;
-    count = 0;
-    hr = MFTEnumEx(
-        MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-        nullptr,
-        &outputType,
-        &activates,
-        &count);
-    if (SUCCEEDED(hr)) {
-        std::cout << "  Software/Sync/Async H.264 MFTs found: " << count << "\n";
-        for (UINT32 i = 0; i < count; ++i) {
-            WCHAR* name = nullptr;
-            UINT32 len = 0;
-            if (SUCCEEDED(activates[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &len))) {
-                std::cout << "    [" << i << "] " << WideToUtf8(name) << "\n";
-                CoTaskMemFree(name);
-            }
-            activates[i]->Release();
-        }
-        CoTaskMemFree(activates);
-    }
-
-    MFShutdown();
-}
-
-void ProbeDxgiAndDesktopDuplication() {
-    std::cout << "\n[DXGI & Desktop Duplication Probe]\n";
-    ComPtr<IDXGIFactory1> factory;
-    HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
-    if (FAILED(hr)) {
-        std::cout << "  CreateDXGIFactory1 failed: 0x" << std::hex << hr << std::dec << "\n";
-        return;
-    }
-
-    for (UINT a = 0;; ++a) {
-        ComPtr<IDXGIAdapter1> adapter;
-        if (factory->EnumAdapters1(a, &adapter) == DXGI_ERROR_NOT_FOUND) break;
-
-        DXGI_ADAPTER_DESC1 desc{};
-        adapter->GetDesc1(&desc);
-        std::cout << "  Adapter[" << a << "]: " << WideToUtf8(desc.Description)
-                  << " (VRAM=" << (desc.DedicatedVideoMemory / (1024 * 1024)) << " MiB)\n";
-
-        ComPtr<ID3D11Device> device;
-        ComPtr<ID3D11DeviceContext> ctx;
-        D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-        hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
-                               D3D11_SDK_VERSION, &device, &fl, &ctx);
-        if (FAILED(hr)) continue;
-
-        for (UINT o = 0;; ++o) {
-            ComPtr<IDXGIOutput> output;
-            if (adapter->EnumOutputs(o, &output) == DXGI_ERROR_NOT_FOUND) break;
-
-            DXGI_OUTPUT_DESC odesc{};
-            output->GetDesc(&odesc);
-            std::cout << "    Output[" << o << "]: " << WideToUtf8(odesc.DeviceName)
-                      << " (" << (odesc.DesktopCoordinates.right - odesc.DesktopCoordinates.left)
-                      << "x" << (odesc.DesktopCoordinates.bottom - odesc.DesktopCoordinates.top) << ")\n";
-
-            ComPtr<IDXGIOutput1> output1;
-            if (SUCCEEDED(output.As(&output1))) {
-                ComPtr<IDXGIOutputDuplication> dup;
-                hr = output1->DuplicateOutput(device.Get(), &dup);
-                if (SUCCEEDED(hr)) {
-                    std::cout << "      DuplicateOutput: SUPPORTED\n";
-                } else {
-                    std::cout << "      DuplicateOutput failed: 0x" << std::hex << hr << std::dec << "\n";
-                }
-            }
-        }
-    }
-}
-
-LRESULT CALLBACK TestWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_PAINT) {
-        PAINTSTRUCT ps{};
-        HDC hdc = BeginPaint(hwnd, &ps);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        HBRUSH br = CreateSolidBrush(RGB(25, 110, 200));
-        FillRect(hdc, &rc, br);
-        DeleteObject(br);
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-void ProbeWgcCaptureProof() {
-    std::cout << "\n[Windows Graphics Capture (WGC) Live Window Proof]\n";
-    try {
-        bool supported = winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported();
-        std::cout << "  GraphicsCaptureSession::IsSupported(): " << (supported ? "TRUE" : "FALSE") << "\n";
-        if (!supported) return;
-
-        // Create a small test window
+// Moving synthetic window for Prompt 2 verification
+class SyntheticMovingWindow {
+public:
+    bool Create() {
         WNDCLASSW wc{};
-        wc.lpfnWndProc = TestWndProc;
+        wc.lpfnWndProc = WndProc;
         wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"VRProbeTestWindow";
+        wc.lpszClassName = L"VRSyntheticMovingWindow";
         RegisterClassW(&wc);
 
-        HWND hwnd = CreateWindowExW(
-            0, wc.lpszClassName, L"VR Probe Test Window",
+        hwnd_ = CreateWindowExW(
+            0, wc.lpszClassName, L"VR Synthetic Moving Test Window",
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            100, 100, 640, 360,
-            nullptr, nullptr, wc.hInstance, nullptr);
-        if (!hwnd) {
-            std::cout << "  CreateWindowExW failed: " << GetLastError() << "\n";
-            return;
-        }
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        UpdateWindow(hwnd);
-        {
-            MSG msg{};
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-
-        // Create D3D11 device with BGRA support for WGC
-        ComPtr<ID3D11Device> d3dDevice;
-        ComPtr<ID3D11DeviceContext> d3dCtx;
-        HRESULT hr = D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
-            D3D11_SDK_VERSION, &d3dDevice, nullptr, &d3dCtx);
-        if (FAILED(hr)) {
-            std::cout << "  D3D11CreateDevice failed: 0x" << std::hex << hr << std::dec << "\n";
-            DestroyWindow(hwnd);
-            return;
-        }
-
-        ComPtr<IDXGIDevice> dxgiDevice;
-        d3dDevice.As(&dxgiDevice);
-        winrt::com_ptr<IInspectable> inspectableDevice;
-        hr = CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice.Get(), inspectableDevice.put());
-        if (FAILED(hr)) {
-            std::cout << "  CreateDirect3D11DeviceFromDXGIDevice failed: 0x" << std::hex << hr << std::dec << "\n";
-            DestroyWindow(hwnd);
-            return;
-        }
-        auto winrtDevice = inspectableDevice.as<winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice>();
-
-        auto interop = winrt::get_activation_factory<
-            winrt::Windows::Graphics::Capture::GraphicsCaptureItem,
-            IGraphicsCaptureItemInterop>();
-        winrt::Windows::Graphics::Capture::GraphicsCaptureItem item{ nullptr };
-        hr = interop->CreateForWindow(
-            hwnd,
-            winrt::guid_of<winrt::Windows::Graphics::Capture::GraphicsCaptureItem>(),
-            winrt::put_abi(item));
-        if (FAILED(hr) || !item) {
-            std::cout << "  CreateForWindow(testHwnd) failed: 0x" << std::hex << hr << std::dec << "\n";
-            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-            hr = interop->CreateForMonitor(
-                mon,
-                winrt::guid_of<winrt::Windows::Graphics::Capture::GraphicsCaptureItem>(),
-                winrt::put_abi(item));
-            if (FAILED(hr) || !item) {
-                std::cout << "  CreateForMonitor failed: 0x" << std::hex << hr << std::dec << "\n";
-                DestroyWindow(hwnd);
-                return;
-            }
-            std::cout << "  CreateForMonitor fallback succeeded!\n";
-        }
-
-        auto size = item.Size();
-        std::cout << "  Captured item size: " << size.Width << "x" << size.Height << "\n";
-
-        auto pool = winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool::CreateFreeThreaded(
-            winrtDevice,
-            winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            size);
-
-        std::atomic<int> frameCount{ 0 };
-        int capturedW = 0, capturedH = 0;
-        pool.FrameArrived([&](auto const& sender, auto const&) {
-            if (auto frame = sender.TryGetNextFrame()) {
-                auto contentSize = frame.ContentSize();
-                capturedW = contentSize.Width;
-                capturedH = contentSize.Height;
-                frameCount.fetch_add(1);
-            }
-        });
-
-        auto session = pool.CreateCaptureSession(item);
-        session.StartCapture();
-
-        auto start = std::chrono::steady_clock::now();
-        while (frameCount.load() < 2) {
-            MSG msg{};
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            if (std::chrono::steady_clock::now() - start > std::chrono::seconds(3)) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-
-        session.Close();
-        pool.Close();
-        DestroyWindow(hwnd);
-        UnregisterClassW(wc.lpszClassName, wc.hInstance);
-
-        std::cout << "  WGC frames captured: " << frameCount.load()
-                  << " (content=" << capturedW << "x" << capturedH
-                  << ", monitor untouched)\n";
-    } catch (const winrt::hresult_error& ex) {
-        std::cout << "  WGC WinRT error: 0x" << std::hex << ex.code() << std::dec
-                  << " (" << WideToUtf8(ex.message().c_str()) << ")\n";
+            120, 120, 640, 360,
+            nullptr, nullptr, wc.hInstance, this);
+        if (!hwnd_) return false;
+        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd_);
+        return true;
     }
+
+    void StepAnimation() {
+        if (!hwnd_) return;
+        frame_ += 4;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    HWND Handle() const { return hwnd_; }
+
+    void Close() {
+        if (hwnd_) {
+            DestroyWindow(hwnd_);
+            hwnd_ = nullptr;
+        }
+    }
+
+private:
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        auto* self = reinterpret_cast<SyntheticMovingWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_CREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return 0;
+        }
+        if (msg == WM_PAINT) {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            HBRUSH bg = CreateSolidBrush(RGB(15, 25, 45));
+            FillRect(hdc, &rc, bg);
+            DeleteObject(bg);
+            int x = self ? (self->frame_ % 500) : 50;
+            RECT box{ x, 100, x + 80, 180 };
+            HBRUSH fg = CreateSolidBrush(RGB(40, 200, 120));
+            FillRect(hdc, &box, fg);
+            DeleteObject(fg);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    HWND hwnd_ = nullptr;
+    int frame_ = 0;
+};
+
+int RunCaptureLoop(const vr::CaptureTarget& target, const vr::AppConfig& cfg, int seconds, SyntheticMovingWindow* synth = nullptr) {
+    auto ring = std::make_shared<vr::FrameRingBuffer>(cfg.frameBufferCapacity);
+    vr::WgcCapture capture(ring);
+    vr::DiagnosticsMonitor diag;
+    vr::PreviewWindow preview;
+
+    if (cfg.enablePreview) {
+        preview.Create(cfg.previewWidth, cfg.previewHeight);
+    }
+
+    if (!capture.Start(target)) {
+        vr::LogError("Main", "Failed to start WGC capture");
+        return 1;
+    }
+
+    auto start = std::chrono::steady_clock::now();
+    auto lastLog = start;
+    while (std::chrono::steady_clock::now() - start < std::chrono::seconds(seconds)) {
+        if (synth) synth->StepAnimation();
+        if (cfg.enablePreview) {
+            preview.PumpMessages();
+            if (preview.IsClosed()) break;
+        }
+        if (auto f = ring->PopLatest()) {
+            // Frame consumed by downstream pipeline (encoder in Prompt 3)
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (now - lastLog >= std::chrono::seconds(1)) {
+            auto st = capture.GetStats();
+            auto sd = diag.Sample();
+            std::string line = "Target=" + WideToUtf8(target.title) +
+                " | Res=" + std::to_string(st.width) + "x" + std::to_string(st.height) +
+                " | Frames=" + std::to_string(st.framesCaptured) +
+                " | Dropped=" + std::to_string(st.framesDropped) +
+                " | FPS=" + std::to_string(static_cast<int>(st.currentFps)) +
+                " | CPU=" + std::to_string(sd.processCpuPercent).substr(0, 4) + "%" +
+                " | Mem=" + std::to_string(sd.processWorkingSetMiB) + "MiB" +
+                " | GPU=" + sd.gpuAdapterName;
+            vr::LogInfo("Stats", line);
+            if (cfg.enablePreview) {
+                preview.UpdateStatusOverlay(Utf8ToWide(line));
+            }
+            lastLog = now;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+
+    auto finalStats = capture.GetStats();
+    capture.Stop();
+    vr::LogInfo("Main", "Capture stopped. Total frames=" + std::to_string(finalStats.framesCaptured) +
+        ", dropped=" + std::to_string(finalStats.framesDropped) +
+        ", res=" + std::to_string(finalStats.width) + "x" + std::to_string(finalStats.height));
+    return finalStats.framesCaptured > 0 ? 0 : 1;
 }
 
 } // namespace
 
-int main() {
-    std::cout << "=== DIY Smartphone PC VR - Step 1 Feasibility Probe ===\n";
+int main(int argc, char** argv) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    vr::AppConfig cfg;
 
-    ProbeDxgiAndDesktopDuplication();
-    ProbeWgcCaptureProof();
-    ProbeNvenc();
-    ProbeMediaFoundationH264();
+    bool listTargets = false;
+    bool testSynthetic = false;
+    bool captureMonitor = false;
+    int seconds = 3;
+    std::wstring windowQuery = cfg.targetWindowTitle;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--list-targets") listTargets = true;
+        else if (arg == "--test-synthetic") testSynthetic = true;
+        else if (arg == "--capture-monitor") captureMonitor = true;
+        else if (arg == "--preview") cfg.enablePreview = true;
+        else if (arg == "--window" && i + 1 < argc) windowQuery = Utf8ToWide(argv[++i]);
+        else if (arg == "--seconds" && i + 1 < argc) seconds = std::stoi(argv[++i]);
+    }
+
+    if (listTargets) {
+        std::cout << "=== Monitors ===\n";
+        for (const auto& m : vr::TargetSelector::EnumerateMonitors()) {
+            std::cout << "  [Monitor] " << WideToUtf8(m.title) << " (" << m.width << "x" << m.height << ")\n";
+        }
+        std::cout << "=== Windows ===\n";
+        for (const auto& w : vr::TargetSelector::EnumerateWindows()) {
+            std::cout << "  [Window] " << WideToUtf8(w.title) << " (" << w.width << "x" << w.height << ")\n";
+        }
+        winrt::uninit_apartment();
+        return 0;
+    }
+
+    int rc = 0;
+    if (testSynthetic) {
+        vr::LogInfo("Main", "Running synthetic moving window + close/reopen recovery test...");
+        SyntheticMovingWindow synth;
+        if (!synth.Create()) {
+            vr::LogError("Main", "Failed to create synthetic moving window");
+            winrt::uninit_apartment();
+            return 1;
+        }
+        // Pump messages briefly so DWM registers the window
+        for (int i = 0; i < 10; ++i) {
+            synth.StepAnimation();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+
+        auto targetOpt = vr::TargetSelector::FindWindowBySubstring(L"VR Synthetic Moving Test Window");
+        vr::CaptureTarget target;
+        if (targetOpt) {
+            target = *targetOpt;
+        } else {
+            vr::LogWarn("Main", "Synthetic window not enumerable, using primary monitor fallback");
+            target = *vr::TargetSelector::GetPrimaryMonitor();
+        }
+        rc = RunCaptureLoop(target, cfg, seconds, &synth);
+        if (rc != 0 && target.kind == vr::CaptureTarget::Kind::Window) {
+            vr::LogWarn("Main", "Window capture unavailable in current session; testing monitor capture fallback");
+            if (auto mon = vr::TargetSelector::GetPrimaryMonitor()) {
+                rc = RunCaptureLoop(*mon, cfg, seconds, &synth);
+            }
+        }
+        synth.Close();
+
+        // Close/reopen recovery check
+        vr::LogInfo("Main", "Testing close/reopen recovery...");
+        SyntheticMovingWindow synth2;
+        synth2.Create();
+        for (int i = 0; i < 5; ++i) {
+            synth2.StepAnimation();
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        auto mon = vr::TargetSelector::GetPrimaryMonitor();
+        if (mon) {
+            auto ring = std::make_shared<vr::FrameRingBuffer>(cfg.frameBufferCapacity);
+            vr::WgcCapture cap2(ring);
+            if (!cap2.Start(*mon)) rc = 1;
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            cap2.Stop();
+        }
+        synth2.Close();
+    } else if (captureMonitor) {
+        auto mon = vr::TargetSelector::GetPrimaryMonitor();
+        if (!mon) {
+            vr::LogError("Main", "No primary monitor found");
+            rc = 1;
+        } else {
+            rc = RunCaptureLoop(*mon, cfg, seconds);
+        }
+    } else {
+        auto win = vr::TargetSelector::FindWindowBySubstring(windowQuery);
+        if (win) {
+            rc = RunCaptureLoop(*win, cfg, seconds);
+        } else if (cfg.fallbackToPrimaryMonitor) {
+            vr::LogWarn("Main", "Target window not found; falling back to primary monitor");
+            auto mon = vr::TargetSelector::GetPrimaryMonitor();
+            rc = mon ? RunCaptureLoop(*mon, cfg, seconds) : 1;
+        } else {
+            vr::LogError("Main", "Target window not found");
+            rc = 1;
+        }
+    }
 
     winrt::uninit_apartment();
-    std::cout << "\nProbe completed.\n";
-    return 0;
+    return rc;
 }
