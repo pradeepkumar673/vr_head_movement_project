@@ -12,6 +12,7 @@ add_library(vr_core STATIC
     src/h264_encoder.cpp
     src/webrtc_sender.cpp
     src/usb_tracking_receiver.cpp
+    src/ets2_camera_bridge.cpp
 )
 
 target_include_directories(vr_core PUBLIC
@@ -54,3 +55,7 @@ add_test(NAME EncoderAndRtpTest COMMAND test_encoder_and_rtp)
 add_executable(test_usb_protocol tests/test_usb_protocol.cpp)
 target_link_libraries(test_usb_protocol PRIVATE vr_core)
 add_test(NAME UsbProtocolTest COMMAND test_usb_protocol)
+
+add_executable(test_ets2_bridge tests/test_ets2_bridge.cpp)
+target_link_libraries(test_ets2_bridge PRIVATE vr_core)
+add_test(NAME Ets2BridgeTest COMMAND test_ets2_bridge)

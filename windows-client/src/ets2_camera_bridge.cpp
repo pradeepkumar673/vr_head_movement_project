@@ -1,0 +1,154 @@
+#include "vr/ets2_camera_bridge.hpp"
+#include "vr/logger.hpp"
+
+#include <windows.h>
+#include <algorithm>
+#include <cstring>
+
+namespace vr {
+
+namespace {
+
+// Standard FreeTrack2.0 / OpenTrack shared memory layout ("FT_SharedMem")
+#pragma pack(push, 1)
+struct FTData {
+    int32_t dataID;
+    int32_t camWidth;
+    int32_t camHeight;
+    float yaw;   // radians
+    float pitch; // radians
+    float roll;  // radians
+    float x;
+    float y;
+    float z;
+    float rawyaw;
+    float rawpitch;
+    float rawroll;
+    float rawx;
+    float rawy;
+    float rawz;
+    float x1, y1, x2, y2, x3, y3, x4, y4;
+};
+struct FTMemMap {
+    FTData data;
+    int32_t gameId;
+    uint8_t tableInts[8];
+    int32_t gameId2;
+};
+#pragma pack(pop)
+
+constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+
+float Clampf(float v, float lo, float hi) {
+    return std::max(lo, std::min(hi, v));
+}
+
+} // namespace
+
+Ets2CameraBridge::~Ets2CameraBridge() {
+    Shutdown();
+}
+
+bool Ets2CameraBridge::Initialize() {
+    Shutdown();
+    HANDLE hMap = CreateFileMappingW(
+        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(FTMemMap), L"FT_SharedMem");
+    if (!hMap) {
+        LogError("Ets2CameraBridge", "CreateFileMappingW(FT_SharedMem) failed");
+        return false;
+    }
+    void* view = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(FTMemMap));
+    if (!view) {
+        CloseHandle(hMap);
+        LogError("Ets2CameraBridge", "MapViewOfFile failed");
+        return false;
+    }
+    std::memset(view, 0, sizeof(FTMemMap));
+    hMapFile_ = hMap;
+    mappedView_ = view;
+    LogInfo("Ets2CameraBridge", "Initialized FT_SharedMem (3-DoF yaw/pitch/roll; translation=0)");
+    return true;
+}
+
+void Ets2CameraBridge::Shutdown() {
+    Neutralize();
+    enabled_.store(false);
+    if (mappedView_) {
+        UnmapViewOfFile(mappedView_);
+        mappedView_ = nullptr;
+    }
+    if (hMapFile_) {
+        CloseHandle(static_cast<HANDLE>(hMapFile_));
+        hMapFile_ = nullptr;
+    }
+}
+
+void Ets2CameraBridge::SetConfig(const Ets2BridgeConfig& cfg) {
+    std::lock_guard<std::mutex> lock(mu_);
+    cfg_ = cfg;
+    enabled_.store(cfg.enabled);
+    if (!cfg.enabled) {
+        Neutralize();
+    }
+}
+
+void Ets2CameraBridge::SetEnabled(bool enabled) {
+    enabled_.store(enabled);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        cfg_.enabled = enabled;
+    }
+    if (!enabled) {
+        Neutralize();
+    }
+}
+
+void Ets2CameraBridge::ApplySample(const TrackingSample& sample) {
+    if (!enabled_.load() || !mappedView_) return;
+
+    Ets2BridgeConfig cfgCopy;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        cfgCopy = cfg_;
+    }
+
+    float y = sample.yawDeg * (cfgCopy.invertYaw ? -1.0f : 1.0f) * cfgCopy.yawScale;
+    float p = sample.pitchDeg * (cfgCopy.invertPitch ? -1.0f : 1.0f) * cfgCopy.pitchScale;
+    float r = sample.rollDeg * (cfgCopy.invertRoll ? -1.0f : 1.0f) * cfgCopy.rollScale;
+
+    y = Clampf(y, -cfgCopy.maxYawDeg, cfgCopy.maxYawDeg);
+    p = Clampf(p, -cfgCopy.maxPitchDeg, cfgCopy.maxPitchDeg);
+    r = Clampf(r, -cfgCopy.maxRollDeg, cfgCopy.maxRollDeg);
+
+    uint32_t id = dataId_.fetch_add(1) + 1;
+    WriteSharedMemory(y * kDegToRad, p * kDegToRad, r * kDegToRad, id);
+}
+
+void Ets2CameraBridge::Neutralize() {
+    if (!mappedView_) return;
+    uint32_t id = dataId_.fetch_add(1) + 1;
+    WriteSharedMemory(0.0f, 0.0f, 0.0f, id);
+}
+
+void Ets2CameraBridge::WriteSharedMemory(float yawRad, float pitchRad, float rollRad, uint32_t dataId) {
+    auto* mem = static_cast<FTMemMap*>(mappedView_);
+    mem->data.dataID = static_cast<int32_t>(dataId);
+    mem->data.camWidth = 640;
+    mem->data.camHeight = 480;
+    mem->data.yaw = yawRad;
+    mem->data.pitch = pitchRad;
+    mem->data.roll = rollRad;
+    mem->data.x = 0.0f;
+    mem->data.y = 0.0f;
+    mem->data.z = 0.0f;
+
+    std::lock_guard<std::mutex> lock(mu_);
+    lastPose_ = Ets2CameraPose{ yawRad, pitchRad, rollRad, dataId };
+}
+
+Ets2CameraPose Ets2CameraBridge::LastPose() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return lastPose_;
+}
+
+} // namespace vr
