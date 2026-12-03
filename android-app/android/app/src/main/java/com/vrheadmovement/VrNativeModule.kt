@@ -2,6 +2,10 @@ package com.vrheadmovement
 
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.os.Build
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -177,6 +181,25 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
                 ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            val window = activity.window ?: return@runOnUiThread
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val ctrl = window.insetsController
+                if (enabled) {
+                    ctrl?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    ctrl?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                } else {
+                    ctrl?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = if (enabled) {
+                    (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION)
+                } else {
+                    View.SYSTEM_UI_FLAG_VISIBLE
+                }
             }
         }
         promise.resolve(null)

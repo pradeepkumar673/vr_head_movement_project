@@ -1,6 +1,7 @@
 #include "vr/wgc_capture.hpp"
 #include "vr/logger.hpp"
 
+#include <d3d11_4.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/Windows.Foundation.h>
@@ -42,6 +43,11 @@ bool WgcCapture::InitD3D11() {
     if (FAILED(hr)) {
         LogError("WgcCapture", "D3D11CreateDevice failed");
         return false;
+    }
+
+    Microsoft::WRL::ComPtr<ID3D11Multithread> mt;
+    if (SUCCEEDED(d3dDevice_.As(&mt)) && mt) {
+        mt->SetMultithreadProtected(TRUE);
     }
 
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;

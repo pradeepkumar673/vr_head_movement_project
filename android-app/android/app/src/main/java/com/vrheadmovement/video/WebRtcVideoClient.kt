@@ -232,9 +232,12 @@ class WebRtcVideoClient(private val context: Context) {
                             track.addSink(VideoSink { frame: VideoFrame ->
                                 if (!running.get()) return@VideoSink
                                 framesRendered++
-                                if (videoWidth == 0 || videoHeight == 0) {
-                                    videoWidth = frame.rotatedWidth
-                                    videoHeight = frame.rotatedHeight
+                                val fw = frame.rotatedWidth
+                                val fh = frame.rotatedHeight
+                                if (fw > 0 && fh > 0 && (videoWidth != fw || videoHeight != fh)) {
+                                    videoWidth = fw
+                                    videoHeight = fh
+                                    HeadsetRenderBridge.updateVideoSize(fw, fh)
                                 }
                                 eglRenderer?.onFrame(frame)
                             })

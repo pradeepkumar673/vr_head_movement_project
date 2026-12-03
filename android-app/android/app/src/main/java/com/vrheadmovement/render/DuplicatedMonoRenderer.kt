@@ -5,6 +5,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -39,6 +40,9 @@ class DuplicatedMonoRenderer(
 
     private var surfaceWidth = 1920
     private var surfaceHeight = 1080
+    private var texBufWidth = 1920
+    private var texBufHeight = 1080
+    private var loggedFirstFrame = false
 
     // Pre-allocated buffers (zero per-frame allocations)
     private val texMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
@@ -54,6 +58,7 @@ class DuplicatedMonoRenderer(
 
     private var aPosLoc = 0
     private var aUvLoc = 0
+    private var uTexLoc = 0
     private var uTexMatrixLoc = 0
     private var uK1Loc = 0
     private var uK2Loc = 0
@@ -64,10 +69,12 @@ class DuplicatedMonoRenderer(
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         release()
+        loggedFirstFrame = false
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         programId = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
         aPosLoc = GLES20.glGetAttribLocation(programId, "aPos")
         aUvLoc = GLES20.glGetAttribLocation(programId, "aUv")
+        uTexLoc = GLES20.glGetUniformLocation(programId, "uTex")
         uTexMatrixLoc = GLES20.glGetUniformLocation(programId, "uTexMatrix")
         uK1Loc = GLES20.glGetUniformLocation(programId, "uK1")
         uK2Loc = GLES20.glGetUniformLocation(programId, "uK2")
@@ -85,9 +92,14 @@ class DuplicatedMonoRenderer(
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
+        texBufWidth = HeadsetRenderBridge.videoWidth.coerceAtLeast(1280)
+        texBufHeight = HeadsetRenderBridge.videoHeight.coerceAtLeast(720)
         surfaceTexture = SurfaceTexture(oesTextureId).apply {
+            // Crucial: set non-1x1 BufferQueue size before EglRenderer calls eglCreateWindowSurface()
+            setDefaultBufferSize(texBufWidth, texBufHeight)
             setOnFrameAvailableListener { frameAvailable.set(true) }
         }
+        Log.i("DuplicatedMono", "Created SurfaceTexture (${texBufWidth}x${texBufHeight}), texId=$oesTextureId")
         outputSurface = Surface(surfaceTexture).also(onSurfaceReady)
     }
 
@@ -98,15 +110,30 @@ class DuplicatedMonoRenderer(
 
     override fun onDrawFrame(gl: GL10?) {
         val st = surfaceTexture
+        val vw = HeadsetRenderBridge.videoWidth
+        val vh = HeadsetRenderBridge.videoHeight
+        if (st != null && vw > 0 && vh > 0 && (vw != texBufWidth || vh != texBufHeight)) {
+            texBufWidth = vw
+            texBufHeight = vh
+            st.setDefaultBufferSize(vw, vh)
+            Log.i("DuplicatedMono", "Updated SurfaceTexture buffer size to ${vw}x${vh}")
+        }
         if (st != null && frameAvailable.compareAndSet(true, false)) {
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
+            if (!loggedFirstFrame) {
+                loggedFirstFrame = true
+                Log.i("DuplicatedMono", "First video frame updated; texMatrix=${texMatrix.joinToString(",") { "%.2f".format(it) }}")
+            }
         }
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(programId)
 
         val p = HeadsetRenderBridge.opticalParams
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+        GLES20.glUniform1i(uTexLoc, 0)
         GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
         GLES20.glUniform1f(uK1Loc, p.k1)
         GLES20.glUniform1f(uK2Loc, p.k2)
@@ -114,9 +141,6 @@ class DuplicatedMonoRenderer(
         GLES20.glUniform1f(uBrightnessLoc, p.brightness)
         GLES20.glUniform1f(uCropLoc, p.cropPercent / 100f)
         GLES20.glUniform1f(uShowGridLoc, if (p.showTestGrid) 1.0f else 0.0f)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
 
         quadVertices.position(0)
         GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, 16, quadVertices)
@@ -158,6 +182,11 @@ class DuplicatedMonoRenderer(
             GLES20.glAttachShader(prog, vShader)
             GLES20.glAttachShader(prog, fShader)
             GLES20.glLinkProgram(prog)
+            val linkStatus = IntArray(1)
+            GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0)
+            if (linkStatus[0] == 0) {
+                Log.e("DuplicatedMono", "Program link error: ${GLES20.glGetProgramInfoLog(prog)}")
+            }
         }
     }
 
@@ -165,6 +194,11 @@ class DuplicatedMonoRenderer(
         return GLES20.glCreateShader(type).also { s ->
             GLES20.glShaderSource(s, src)
             GLES20.glCompileShader(s)
+            val status = IntArray(1)
+            GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, status, 0)
+            if (status[0] == 0) {
+                Log.e("DuplicatedMono", "Shader compile error ($type): ${GLES20.glGetShaderInfoLog(s)}")
+            }
         }
     }
 
@@ -181,7 +215,7 @@ class DuplicatedMonoRenderer(
 
         private const val FRAGMENT_SHADER = """
             #extension GL_OES_EGL_image_external : require
-            precision mediump float;
+            precision highp float;
             varying vec2 vUv;
             uniform samplerExternalOES uTex;
             uniform mat4 uTexMatrix;
