@@ -59,3 +59,7 @@ add_test(NAME UsbProtocolTest COMMAND test_usb_protocol)
 add_executable(test_ets2_bridge tests/test_ets2_bridge.cpp)
 target_link_libraries(test_ets2_bridge PRIVATE vr_core)
 add_test(NAME Ets2BridgeTest COMMAND test_ets2_bridge)
+
+add_executable(test_resilience_and_perf tests/test_resilience_and_perf.cpp)
+target_link_libraries(test_resilience_and_perf PRIVATE vr_core)
+add_test(NAME ResiliencePerfTest COMMAND test_resilience_and_perf)
