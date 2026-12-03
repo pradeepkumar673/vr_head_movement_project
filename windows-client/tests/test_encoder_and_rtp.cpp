@@ -197,7 +197,7 @@ int main() {
         std::string opticsInit = RawTcpExchangeLocal(18088, "GET /optics HTTP/1.1\r\nHost: 127.0.0.1\r\nX-VR-Token: TEST1234\r\nConnection: close\r\n\r\n");
         CHECK(opticsInit.find("200 OK") != std::string::npos);
         CHECK(opticsInit.find("\"version\":0") != std::string::npos);
-        CHECK(opticsInit.find("\"ipdOffsetPx\":112") != std::string::npos);
+        CHECK(opticsInit.find("\"ipdOffsetPx\":64") != std::string::npos);
 
         std::string opticsPost = HttpPostLocal(18088, "/optics", "TEST1234",
             "{\"ipdOffsetPx\":500,\"scale\":1.95,\"showTestGrid\":true,\"recenter\":true}");

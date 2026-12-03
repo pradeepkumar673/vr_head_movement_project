@@ -26,9 +26,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     invertRoll: false,
   },
   lens: {
-    ipdOffsetPx: 112,
-    scale: 1.75,
-    k1: 0.1,
+    ipdOffsetPx: 64,
+    scale: 1.2,
+    k1: 0.3,
     k2: 0.04,
     brightness: 1.0,
     cropPercent: 0,

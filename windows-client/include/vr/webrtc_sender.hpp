@@ -45,9 +45,9 @@ struct StreamStats {
 
 struct RemoteOpticsState {
     uint64_t version = 0;
-    int ipdOffsetPx = 112;
-    float scale = 1.75f;
-    float k1 = 0.10f;
+    int ipdOffsetPx = 64;
+    float scale = 1.20f;
+    float k1 = 0.30f;
     float k2 = 0.04f;
     float brightness = 1.0f;
     int cropPercent = 0;

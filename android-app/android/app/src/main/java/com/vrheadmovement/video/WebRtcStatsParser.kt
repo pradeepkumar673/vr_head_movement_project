@@ -69,9 +69,9 @@ object WebRtcStatsParser {
         val version = extractNumber(json, "version")?.toLong() ?: return null
         return RemoteOpticsUpdate(
             version = version,
-            ipdOffsetPx = (extractNumber(json, "ipdOffsetPx")?.toInt() ?: 112).coerceIn(-120, 240),
-            scale = (extractNumber(json, "scale")?.toFloat() ?: 1.75f).coerceIn(0.5f, 2.5f),
-            k1 = (extractNumber(json, "k1")?.toFloat() ?: 0.10f).coerceIn(0f, 0.8f),
+            ipdOffsetPx = (extractNumber(json, "ipdOffsetPx")?.toInt() ?: 64).coerceIn(-120, 240),
+            scale = (extractNumber(json, "scale")?.toFloat() ?: 1.20f).coerceIn(0.5f, 2.5f),
+            k1 = (extractNumber(json, "k1")?.toFloat() ?: 0.30f).coerceIn(0f, 0.8f),
             k2 = (extractNumber(json, "k2")?.toFloat() ?: 0.04f).coerceIn(0f, 0.8f),
             brightness = (extractNumber(json, "brightness")?.toFloat() ?: 1.0f).coerceIn(0.4f, 1.5f),
             cropPercent = (extractNumber(json, "cropPercent")?.toInt() ?: 0).coerceIn(0, 20),

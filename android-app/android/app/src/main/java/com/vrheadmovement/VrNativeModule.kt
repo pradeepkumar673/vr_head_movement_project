@@ -18,6 +18,7 @@ import com.vrheadmovement.tracking.HeadSensorTracker
 import com.vrheadmovement.tracking.TrackingConfig
 import com.vrheadmovement.usb.UsbTrackingServer
 import com.vrheadmovement.video.WebRtcVideoClient
+import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -36,8 +37,27 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
             recenter = sample.recenter
         )
     }
-    private val webrtcClient = WebRtcVideoClient(reactCtx) {
-        sensorTracker.recenter()
+    private val webrtcClient = WebRtcVideoClient(
+        reactCtx,
+        onRemoteRecenter = { sensorTracker.recenter() },
+        onRemoteOptics = { optical -> persistRemoteOptics(optical) }
+    )
+
+    private fun persistRemoteOptics(optical: OpticalParams) {
+        try {
+            val raw = prefs.getString("app_settings_json", null)
+            val root = if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+            val lens = root.optJSONObject("lens") ?: JSONObject()
+            lens.put("ipdOffsetPx", optical.ipdOffsetPx.toInt())
+            lens.put("scale", optical.scale.toDouble())
+            lens.put("k1", optical.k1.toDouble())
+            lens.put("k2", optical.k2.toDouble())
+            lens.put("brightness", optical.brightness.toDouble())
+            lens.put("cropPercent", optical.cropPercent.toInt())
+            lens.put("showTestGrid", optical.showTestGrid)
+            root.put("lens", lens)
+            prefs.edit().putString("app_settings_json", root.toString()).apply()
+        } catch (_: Exception) {}
     }
     private var lastError: String? = null
 

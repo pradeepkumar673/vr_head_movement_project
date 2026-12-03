@@ -468,7 +468,7 @@ export default function App(): React.JSX.Element {
                 onPress={() =>
                   void updateAndSave({
                     ...settings,
-                    lens: { ...settings.lens, k1: 0.1, k2: 0.04, scale: 1.75, ipdOffsetPx: 112 },
+                    lens: { ...settings.lens, k1: 0.3, k2: 0.04, scale: 1.2, ipdOffsetPx: 64 },
                   })
                 }>
                 <Text style={styles.btnText}>Jio-Style Preset</Text>

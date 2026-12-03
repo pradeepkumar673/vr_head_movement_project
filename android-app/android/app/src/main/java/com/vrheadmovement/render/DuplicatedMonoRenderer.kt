@@ -15,12 +15,12 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 data class OpticalParams(
-    val k1: Float = 0.10f,
+    val k1: Float = 0.30f,
     val k2: Float = 0.04f,
-    val scale: Float = 1.75f,
+    val scale: Float = 1.20f,
     val brightness: Float = 1.0f,
     val cropPercent: Float = 0.0f,
-    val ipdOffsetPx: Float = 112.0f,
+    val ipdOffsetPx: Float = 64.0f,
     val showTestGrid: Boolean = false
 )
 

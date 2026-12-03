@@ -83,7 +83,8 @@ internal class SurfaceLifecycleGuard<T : Any>(
  */
 class WebRtcVideoClient(
     private val context: Context,
-    private val onRemoteRecenter: (() -> Unit)? = null
+    private val onRemoteRecenter: (() -> Unit)? = null,
+    private val onRemoteOptics: ((com.vrheadmovement.render.OpticalParams) -> Unit)? = null
 ) {
 
     private val running = AtomicBoolean(false)
@@ -375,17 +376,17 @@ class WebRtcVideoClient(
                             if (parsed != null) {
                                 if (parsed.version > lastVersion && parsed.version > 0L) {
                                     lastVersion = parsed.version
-                                    HeadsetRenderBridge.updateOpticalParams(
-                                        com.vrheadmovement.render.OpticalParams(
-                                            k1 = parsed.k1,
-                                            k2 = parsed.k2,
-                                            scale = parsed.scale,
-                                            brightness = parsed.brightness,
-                                            cropPercent = parsed.cropPercent.toFloat(),
-                                            ipdOffsetPx = parsed.ipdOffsetPx.toFloat(),
-                                            showTestGrid = parsed.showTestGrid
-                                        )
+                                    val optical = com.vrheadmovement.render.OpticalParams(
+                                        k1 = parsed.k1,
+                                        k2 = parsed.k2,
+                                        scale = parsed.scale,
+                                        brightness = parsed.brightness,
+                                        cropPercent = parsed.cropPercent.toFloat(),
+                                        ipdOffsetPx = parsed.ipdOffsetPx.toFloat(),
+                                        showTestGrid = parsed.showTestGrid
                                     )
+                                    HeadsetRenderBridge.updateOpticalParams(optical)
+                                    onRemoteOptics?.invoke(optical)
                                 }
                                 if (parsed.recenterSeq > lastRecenterSeq && parsed.recenterSeq > 0L) {
                                     lastRecenterSeq = parsed.recenterSeq
