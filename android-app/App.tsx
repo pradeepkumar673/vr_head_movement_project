@@ -202,6 +202,26 @@ export default function App(): React.JSX.Element {
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.viewerBtn}
+            onPress={() =>
+              void updateAndSave({
+                ...settings,
+                lens: { ...settings.lens, scale: clampRange(settings.lens.scale - 0.1, 0.5, 2.5, 0.05) },
+              })
+            }>
+            <Text style={styles.btnText}>Zoom -</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.viewerBtn}
+            onPress={() =>
+              void updateAndSave({
+                ...settings,
+                lens: { ...settings.lens, scale: clampRange(settings.lens.scale + 0.1, 0.5, 2.5, 0.05) },
+              })
+            }>
+            <Text style={styles.btnText}>Zoom +</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.viewerBtn}
             onPress={() => void nativeMod?.recenterOrientation()}>
             <Text style={styles.btnText}>Recenter</Text>
           </TouchableOpacity>
@@ -448,7 +468,7 @@ export default function App(): React.JSX.Element {
                 onPress={() =>
                   void updateAndSave({
                     ...settings,
-                    lens: { ...settings.lens, k1: 0.12, k2: 0.05, scale: 0.9, ipdOffsetPx: 112 },
+                    lens: { ...settings.lens, k1: 0.1, k2: 0.04, scale: 1.75, ipdOffsetPx: 112 },
                   })
                 }>
                 <Text style={styles.btnText}>Jio-Style Preset</Text>
@@ -476,13 +496,13 @@ export default function App(): React.JSX.Element {
               onMinus={() =>
                 void updateAndSave({
                   ...settings,
-                  lens: { ...settings.lens, scale: clampRange(settings.lens.scale - 0.05, 0.5, 1.5, 0.05) },
+                  lens: { ...settings.lens, scale: clampRange(settings.lens.scale - 0.05, 0.5, 2.5, 0.05) },
                 })
               }
               onPlus={() =>
                 void updateAndSave({
                   ...settings,
-                  lens: { ...settings.lens, scale: clampRange(settings.lens.scale + 0.05, 0.5, 1.5, 0.05) },
+                  lens: { ...settings.lens, scale: clampRange(settings.lens.scale + 0.05, 0.5, 2.5, 0.05) },
                 })
               }
             />

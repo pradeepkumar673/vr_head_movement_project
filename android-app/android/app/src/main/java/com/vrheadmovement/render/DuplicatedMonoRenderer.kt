@@ -15,9 +15,9 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 data class OpticalParams(
-    val k1: Float = 0.12f,
-    val k2: Float = 0.05f,
-    val scale: Float = 0.90f,
+    val k1: Float = 0.10f,
+    val k2: Float = 0.04f,
+    val scale: Float = 1.75f,
     val brightness: Float = 1.0f,
     val cropPercent: Float = 0.0f,
     val ipdOffsetPx: Float = 112.0f,
@@ -134,8 +134,16 @@ class DuplicatedMonoRenderer(
         GLES20.glUseProgram(programId)
 
         val p = HeadsetRenderBridge.opticalParams
-        val halfW = (surfaceWidth / 2).coerceAtLeast(1)
-        val eyeAspect = halfW.toFloat() / surfaceHeight.coerceAtLeast(1).toFloat()
+        val halfW = (surfaceWidth / 2).coerceAtLeast(240)
+        val ipd = p.ipdOffsetPx.toInt()
+        // Symmetric eye viewport inside each half-screen so Left and Right eyes match identically around their centers
+        val leftCenter = (halfW / 2 + ipd).coerceIn(120, halfW - 120)
+        val eyeHalfSpan = minOf(leftCenter, halfW - leftCenter).coerceAtLeast(120)
+        val eyeW = eyeHalfSpan * 2
+        val leftX = leftCenter - eyeHalfSpan
+        val rightX = (surfaceWidth - leftCenter) - eyeHalfSpan
+
+        val eyeAspect = eyeW.toFloat() / surfaceHeight.coerceAtLeast(1).toFloat()
         val videoAspect = texBufWidth.toFloat() / texBufHeight.coerceAtLeast(1).toFloat()
         val aspectFix = (videoAspect / eyeAspect).coerceIn(0.5f, 3.0f)
 
@@ -159,20 +167,13 @@ class DuplicatedMonoRenderer(
         GLES20.glVertexAttribPointer(aUvLoc, 2, GLES20.GL_FLOAT, false, 16, quadVertices)
         GLES20.glEnableVertexAttribArray(aUvLoc)
 
-        val ipd = p.ipdOffsetPx.toInt()
-        GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
-
-        // Left eye viewport (duplicated mono, scissored to left half so positive IPD never bleeds into right eye)
-        GLES20.glScissor(0, 0, halfW, surfaceHeight)
-        GLES20.glViewport(ipd, 0, halfW, surfaceHeight)
+        // Left eye viewport (duplicated mono, symmetric around left lens center)
+        GLES20.glViewport(leftX, 0, eyeW, surfaceHeight)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-        // Right eye viewport (duplicated mono, scissored to right half)
-        GLES20.glScissor(halfW, 0, surfaceWidth - halfW, surfaceHeight)
-        GLES20.glViewport(halfW - ipd, 0, halfW, surfaceHeight)
+        // Right eye viewport (duplicated mono, symmetric around right lens center)
+        GLES20.glViewport(rightX, 0, eyeW, surfaceHeight)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-
-        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
     }
 
     fun release() {
@@ -257,7 +258,11 @@ class DuplicatedMonoRenderer(
                 if (uShowGrid > 0.5) {
                     vec2 g = abs(fract(uv * 10.0 - 0.5) - 0.5) / 0.04;
                     float line = 1.0 - min(min(g.x, g.y), 1.0);
-                    gl_FragColor = vec4(mix(vec3(0.08, 0.14, 0.24), vec3(0.2, 0.9, 0.5), line), 1.0);
+                    bool crossH = abs(uv.y - 0.5) < 0.01 && abs(uv.x - 0.5) < 0.08;
+                    bool crossV = abs(uv.x - 0.5) < 0.006 && abs(uv.y - 0.5) < 0.14;
+                    vec3 base = mix(vec3(0.08, 0.14, 0.24), vec3(0.2, 0.9, 0.5), line);
+                    if (crossH || crossV) base = vec3(1.0, 0.92, 0.2);
+                    gl_FragColor = vec4(base, 1.0);
                     return;
                 }
 
