@@ -19,12 +19,25 @@ enum class StreamConnectionState {
     Failed
 };
 
+inline const char* StreamStateToString(StreamConnectionState s) {
+    switch (s) {
+        case StreamConnectionState::Disconnected: return "Disconnected";
+        case StreamConnectionState::WaitingForPeer: return "WaitingForPeer";
+        case StreamConnectionState::Connecting: return "Connecting";
+        case StreamConnectionState::Connected: return "Connected";
+        case StreamConnectionState::Reconnecting: return "Reconnecting";
+        case StreamConnectionState::Failed: return "Failed";
+        default: return "Unknown";
+    }
+}
+
 struct StreamStats {
     StreamConnectionState state = StreamConnectionState::Disconnected;
     std::string peerIp;
     uint64_t framesSent = 0;
     uint64_t bytesSent = 0;
     uint64_t droppedFrames = 0;
+    uint64_t skippedNotOpen = 0;
     double encodeLatencyMs = 0.0;
     std::string lastError;
 };
@@ -45,6 +58,7 @@ public:
     uint16_t SignalingPort() const { return sigPort_; }
 
     // Sends encoded H.264 Annex-B NALUs over the active WebRTC SRTP video track.
+    // Returns true only when sent on an open SRTP track; false when track is not open or send fails.
     bool SendH264Packet(const EncodedPacket& pkt);
 
     // Unpairs active peer so another authorized client can connect.
@@ -55,6 +69,7 @@ public:
                                          std::vector<uint8_t>& outSps,
                                          std::vector<uint8_t>& outPps,
                                          bool& outHasIdr);
+    static bool ParseContentLength(const std::string& headerVal, size_t maxBytes, size_t& outLen);
     StreamStats GetStats() const;
 
 private:
@@ -63,9 +78,8 @@ private:
     bool HandleOffer(const std::string& clientIp, const std::string& offerSdp, std::string& outAnswerJson);
     std::string BuildHttpResponse(int status, const std::string& statusText, const std::string& jsonBody);
 
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
     std::atomic<bool> running_{ false };
-    std::atomic<StreamConnectionState> state_{ StreamConnectionState::Disconnected };
     std::thread sigThread_;
     uintptr_t listenSock_ = ~0ULL;
 
@@ -73,17 +87,8 @@ private:
     std::string bindIp_ = "0.0.0.0";
     std::string pairingToken_;
 
-    mutable std::mutex peerMu_;
-    std::string pairedIp_;
-    std::string lastError_;
-
     std::vector<uint8_t> cachedSps_;
     std::vector<uint8_t> cachedPps_;
-
-    std::atomic<uint64_t> framesSent_{ 0 };
-    std::atomic<uint64_t> bytesSent_{ 0 };
-    std::atomic<uint64_t> droppedFrames_{ 0 };
-    double lastEncodeMs_ = 0.0;
 };
 
 } // namespace vr

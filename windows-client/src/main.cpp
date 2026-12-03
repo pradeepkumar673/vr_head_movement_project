@@ -139,6 +139,9 @@ int RunCaptureLoop(const vr::CaptureTarget& target,
 
     bool encoderInitialized = false;
     uint32_t encW = 0, encH = 0;
+    uint64_t framesEncoded = 0;
+    uint64_t framesSentOk = 0;
+    uint64_t framesSendFailedOrSkipped = 0;
     auto start = std::chrono::steady_clock::now();
     auto lastLog = start;
 
@@ -179,8 +182,20 @@ int RunCaptureLoop(const vr::CaptureTarget& target,
                     vr::EncodedPacket pkt;
                     if (encoder->EncodeBGRA(cpuFrame.bgra.data(), cpuFrame.strideBytes, f->timestampUs, pkt)) {
                         if (!pkt.annexBData.empty()) {
-                            sender->SendH264Packet(pkt);
+                            ++framesEncoded;
+                            if (sender->SendH264Packet(pkt)) {
+                                ++framesSentOk;
+                            } else {
+                                ++framesSendFailedOrSkipped;
+                                auto ss = sender->GetStats();
+                                if (ss.state == vr::StreamConnectionState::Connected) {
+                                    vr::LogWarn("Main", "SendH264Packet failed while WebRTC connected (dropped=" +
+                                        std::to_string(ss.droppedFrames) + ")");
+                                }
+                            }
                         }
+                    } else {
+                        vr::LogWarn("Main", "H264Encoder::EncodeBGRA failed on frame " + std::to_string(f->sequence));
                     }
                 }
             }
@@ -199,8 +214,12 @@ int RunCaptureLoop(const vr::CaptureTarget& target,
                 " | Mem=" + std::to_string(sd.processWorkingSetMiB) + "MiB";
             if (sender) {
                 auto ss = sender->GetStats();
-                line += " | WebRTCFrames=" + std::to_string(ss.framesSent) +
-                        " | Peer=" + (ss.peerIp.empty() ? "Waiting" : ss.peerIp);
+                line += " | Encoded=" + std::to_string(framesEncoded) +
+                        " | Sent=" + std::to_string(framesSentOk) +
+                        " | NotOpen/SendDrop=" + std::to_string(framesSendFailedOrSkipped) +
+                        " (TrackDrops=" + std::to_string(ss.droppedFrames) + ")" +
+                        " | StreamState=" + std::string(vr::StreamStateToString(ss.state)) +
+                        " | Peer=" + (ss.peerIp.empty() ? "None" : ss.peerIp);
             }
             vr::LogInfo("Stats", line);
             if (cfg.enablePreview) {
@@ -250,8 +269,11 @@ int main(int argc, char** argv) {
         else if (arg == "--enable-ets2") enableEts2 = true;
         else if (arg == "--preview") cfg.enablePreview = true;
         else if (arg == "--window" && i + 1 < argc) windowQuery = Utf8ToWide(argv[++i]);
-        else if (arg == "--seconds" && i + 1 < argc) seconds = std::stoi(argv[++i]);
-        else if (arg == "--port" && i + 1 < argc) sigPort = static_cast<uint16_t>(std::stoi(argv[++i]));
+        else if (arg == "--seconds" && i + 1 < argc) {
+            try { seconds = std::stoi(argv[++i]); } catch (...) { vr::LogError("Main", "Invalid --seconds"); return 1; }
+        } else if (arg == "--port" && i + 1 < argc) {
+            try { sigPort = static_cast<uint16_t>(std::stoi(argv[++i])); } catch (...) { vr::LogError("Main", "Invalid --port"); return 1; }
+        }
         else if (arg == "--bind-ip" && i + 1 < argc) bindIp = argv[++i];
         else if (arg == "--token" && i + 1 < argc) pairingToken = argv[++i];
     }

@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -16,6 +17,8 @@
 namespace vr {
 
 namespace {
+
+constexpr size_t kMaxHttpRequestBytes = 131072; // 128 KiB ceiling for SDP offer/headers
 
 bool EnsureWinsock() {
     static bool initialized = []() {
@@ -81,8 +84,8 @@ std::string ExtractJsonStringField(const std::string& json, const std::string& k
 std::string ExtractHeaderValue(const std::string& httpReq, const std::string& headerName) {
     std::string lowerReq = httpReq;
     std::string lowerHdr = headerName;
-    std::transform(lowerReq.begin(), lowerReq.end(), lowerReq.begin(), ::tolower);
-    std::transform(lowerHdr.begin(), lowerHdr.end(), lowerHdr.begin(), ::tolower);
+    std::transform(lowerReq.begin(), lowerReq.end(), lowerReq.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(lowerHdr.begin(), lowerHdr.end(), lowerHdr.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
     auto pos = lowerReq.find(lowerHdr + ":");
     if (pos == std::string::npos) return {};
@@ -90,6 +93,7 @@ std::string ExtractHeaderValue(const std::string& httpReq, const std::string& he
     while (start < httpReq.size() && (httpReq[start] == ' ' || httpReq[start] == '\t')) ++start;
     size_t end = httpReq.find("\r\n", start);
     if (end == std::string::npos) end = httpReq.size();
+    while (end > start && (httpReq[end - 1] == ' ' || httpReq[end - 1] == '\t')) --end;
     return httpReq.substr(start, end - start);
 }
 
@@ -124,7 +128,12 @@ std::vector<std::pair<size_t, size_t>> FindAnnexBNals(const std::vector<uint8_t>
 
 } // namespace
 
+// Shared lifetime state referenced via weak_ptr/shared_ptr by libdatachannel callbacks.
 struct WebRtcSender::Impl {
+    std::atomic<bool> alive{ true };
+    std::atomic<bool> serverRunning{ false };
+    std::atomic<StreamConnectionState> state{ StreamConnectionState::Disconnected };
+
     std::mutex pcMu;
     std::shared_ptr<rtc::PeerConnection> pc;
     std::shared_ptr<rtc::Track> videoTrack;
@@ -133,15 +142,34 @@ struct WebRtcSender::Impl {
     bool trackOpen = false;
     uint32_t ssrc = 0x56523031;
 
+    std::mutex peerMu;
+    std::string pairedIp;
+    std::string lastError;
+
+    std::atomic<uint64_t> framesSent{ 0 };
+    std::atomic<uint64_t> bytesSent{ 0 };
+    std::atomic<uint64_t> droppedFrames{ 0 };
+    std::atomic<uint64_t> skippedNotOpen{ 0 };
+
     void ClosePeer() {
-        std::lock_guard<std::mutex> lock(pcMu);
-        trackOpen = false;
-        videoTrack.reset();
-        srReporter.reset();
-        rtpConfig.reset();
-        if (pc) {
-            pc->close();
-            pc.reset();
+        std::shared_ptr<rtc::PeerConnection> oldPc;
+        std::shared_ptr<rtc::Track> oldTrack;
+        {
+            std::lock_guard<std::mutex> lock(pcMu);
+            trackOpen = false;
+            oldTrack = std::move(videoTrack);
+            srReporter.reset();
+            rtpConfig.reset();
+            oldPc = std::move(pc);
+        }
+        if (oldTrack) {
+            oldTrack->onOpen(nullptr);
+            oldTrack->onClosed(nullptr);
+        }
+        if (oldPc) {
+            oldPc->onStateChange(nullptr);
+            oldPc->onGatheringStateChange(nullptr);
+            oldPc->close();
         }
     }
 };
@@ -163,6 +191,27 @@ bool WebRtcSender::IsPrivateOrLoopbackIpv4(const std::string& ip) {
     if (b0 == 172 && b1 >= 16 && b1 <= 31) return true;
     if (b0 == 192 && b1 == 168) return true;
     return false;
+}
+
+bool WebRtcSender::ParseContentLength(const std::string& headerVal, size_t maxBytes, size_t& outLen) {
+    if (headerVal.empty()) {
+        outLen = 0;
+        return true;
+    }
+    for (unsigned char c : headerVal) {
+        if (!std::isdigit(c)) return false;
+    }
+    size_t acc = 0;
+    for (unsigned char c : headerVal) {
+        size_t digit = static_cast<size_t>(c - '0');
+        if (acc > (maxBytes - digit) / 10) {
+            outLen = maxBytes + 1; // signal valid integer exceeding maxBytes
+            return true;
+        }
+        acc = acc * 10 + digit;
+    }
+    outLen = acc;
+    return true;
 }
 
 bool WebRtcSender::ExtractH264ParameterSets(const std::vector<uint8_t>& annexB,
@@ -201,15 +250,12 @@ bool WebRtcSender::Start(uint16_t signalingPort, const std::string& bindIp, cons
         return false;
     }
 
-    impl_ = std::make_unique<Impl>();
+    impl_ = std::make_shared<Impl>();
     sigPort_ = signalingPort;
     bindIp_ = bindIp;
     pairingToken_ = pairingToken.empty() ? GenerateToken() : pairingToken;
     cachedSps_.clear();
     cachedPps_.clear();
-    framesSent_.store(0);
-    bytesSent_.store(0);
-    droppedFrames_.store(0);
 
     SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (ls == INVALID_SOCKET) {
@@ -238,7 +284,8 @@ bool WebRtcSender::Start(uint16_t signalingPort, const std::string& bindIp, cons
 
     listenSock_ = static_cast<uintptr_t>(ls);
     running_.store(true);
-    state_.store(StreamConnectionState::WaitingForPeer);
+    impl_->serverRunning.store(true);
+    impl_->state.store(StreamConnectionState::WaitingForPeer);
     sigThread_ = std::thread(&WebRtcSender::SignalingLoop, this);
     LogInfo("WebRtcSender", "WebRTC local signaling ready on " + bindIp + ":" + std::to_string(signalingPort) +
             " | Pairing Token=" + pairingToken_ + " (private/loopback peers only)");
@@ -247,7 +294,11 @@ bool WebRtcSender::Start(uint16_t signalingPort, const std::string& bindIp, cons
 
 void WebRtcSender::Stop() {
     running_.store(false);
-    state_.store(StreamConnectionState::Disconnected);
+    if (impl_) {
+        impl_->serverRunning.store(false);
+        impl_->alive.store(false);
+        impl_->state.store(StreamConnectionState::Disconnected);
+    }
     if (listenSock_ != ~0ULL) {
         closesocket(static_cast<SOCKET>(listenSock_));
         listenSock_ = ~0ULL;
@@ -255,21 +306,22 @@ void WebRtcSender::Stop() {
     if (sigThread_.joinable()) sigThread_.join();
     if (impl_) {
         impl_->ClosePeer();
+        {
+            std::lock_guard<std::mutex> lock(impl_->peerMu);
+            impl_->pairedIp.clear();
+        }
         impl_.reset();
-    }
-    {
-        std::lock_guard<std::mutex> lock(peerMu_);
-        pairedIp_.clear();
     }
 }
 
 void WebRtcSender::Unpair() {
-    if (impl_) impl_->ClosePeer();
+    if (!impl_) return;
+    impl_->ClosePeer();
     {
-        std::lock_guard<std::mutex> lock(peerMu_);
-        pairedIp_.clear();
+        std::lock_guard<std::mutex> lock(impl_->peerMu);
+        impl_->pairedIp.clear();
     }
-    if (running_.load()) state_.store(StreamConnectionState::WaitingForPeer);
+    if (running_.load()) impl_->state.store(StreamConnectionState::WaitingForPeer);
 }
 
 std::string WebRtcSender::PairingToken() const {
@@ -288,7 +340,8 @@ std::string WebRtcSender::BuildHttpResponse(int status, const std::string& statu
 
 bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& offerSdp, std::string& outAnswerJson) {
     if (!impl_) return false;
-    impl_->ClosePeer();
+    auto impl = impl_;
+    impl->ClosePeer();
 
     rtc::Configuration config;
     // Local-only: empty iceServers (host candidates only, no public STUN/TURN relays)
@@ -298,38 +351,44 @@ bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& o
         config.bindAddress = bindIp_;
     }
 
-    std::mutex gatherMu;
-    std::condition_variable gatherCv;
-    bool gatherDone = false;
+    struct GatherState {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+    };
+    auto gatherState = std::make_shared<GatherState>();
+    std::weak_ptr<Impl> weakImpl = impl;
 
     auto pc = std::make_shared<rtc::PeerConnection>(config);
 
-    pc->onStateChange([this, clientIp](rtc::PeerConnection::State st) {
+    pc->onStateChange([weakImpl, clientIp](rtc::PeerConnection::State st) {
+        auto self = weakImpl.lock();
+        if (!self || !self->alive.load()) return;
         switch (st) {
             case rtc::PeerConnection::State::Connecting:
-                state_.store(StreamConnectionState::Connecting);
+                self->state.store(StreamConnectionState::Connecting);
                 break;
             case rtc::PeerConnection::State::Connected:
-                state_.store(StreamConnectionState::Connected);
+                self->state.store(StreamConnectionState::Connected);
                 LogInfo("WebRtcSender", "WebRTC DTLS/ICE Connected with " + clientIp);
                 break;
             case rtc::PeerConnection::State::Disconnected:
-                state_.store(StreamConnectionState::Reconnecting);
+                self->state.store(StreamConnectionState::Reconnecting);
                 LogWarn("WebRtcSender", "WebRTC peer disconnected: " + clientIp);
                 break;
             case rtc::PeerConnection::State::Failed:
-                state_.store(StreamConnectionState::Failed);
+                self->state.store(StreamConnectionState::Failed);
                 {
-                    std::lock_guard<std::mutex> lock(peerMu_);
-                    lastError_ = "WebRTC ICE/DTLS failed";
-                    pairedIp_.clear();
+                    std::lock_guard<std::mutex> lock(self->peerMu);
+                    self->lastError = "WebRTC ICE/DTLS failed";
+                    self->pairedIp.clear();
                 }
                 break;
             case rtc::PeerConnection::State::Closed:
-                state_.store(running_.load() ? StreamConnectionState::WaitingForPeer : StreamConnectionState::Disconnected);
+                self->state.store(self->serverRunning.load() ? StreamConnectionState::WaitingForPeer : StreamConnectionState::Disconnected);
                 {
-                    std::lock_guard<std::mutex> lock(peerMu_);
-                    pairedIp_.clear();
+                    std::lock_guard<std::mutex> lock(self->peerMu);
+                    self->pairedIp.clear();
                 }
                 break;
             default:
@@ -337,22 +396,22 @@ bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& o
         }
     });
 
-    pc->onGatheringStateChange([&](rtc::PeerConnection::GatheringState gs) {
+    pc->onGatheringStateChange([gatherState](rtc::PeerConnection::GatheringState gs) {
         if (gs == rtc::PeerConnection::GatheringState::Complete) {
-            std::lock_guard<std::mutex> lock(gatherMu);
-            gatherDone = true;
-            gatherCv.notify_all();
+            std::lock_guard<std::mutex> lock(gatherState->mu);
+            gatherState->done = true;
+            gatherState->cv.notify_all();
         }
     });
 
     // Attach H.264 SendOnly video track matching standard WebRTC media pipeline
     rtc::Description::Video media("video", rtc::Description::Direction::SendOnly);
     media.addH264Codec(96);
-    media.addSSRC(impl_->ssrc, "vr-video", "vr-stream", "vr-video-track");
+    media.addSSRC(impl->ssrc, "vr-video", "vr-stream", "vr-video-track");
 
     auto track = pc->addTrack(media);
     auto rtpConfig = std::make_shared<rtc::RtpPacketizationConfig>(
-        impl_->ssrc, "vr-video", 96, rtc::H264RtpPacketizer::defaultClockRate);
+        impl->ssrc, "vr-video", 96, rtc::H264RtpPacketizer::defaultClockRate);
     auto packetizer = std::make_shared<rtc::H264RtpPacketizer>(
         rtc::H264RtpPacketizer::Separator::LongStartSequence, rtpConfig, 1180);
     auto srReporter = std::make_shared<rtc::RtcpSrReporter>(rtpConfig);
@@ -360,54 +419,62 @@ bool WebRtcSender::HandleOffer(const std::string& clientIp, const std::string& o
     packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>());
     track->setMediaHandler(packetizer);
 
-    track->onOpen([this]() {
-        if (impl_) {
-            std::lock_guard<std::mutex> lock(impl_->pcMu);
-            impl_->trackOpen = true;
+    track->onOpen([weakImpl]() {
+        auto self = weakImpl.lock();
+        if (!self || !self->alive.load()) return;
+        {
+            std::lock_guard<std::mutex> lock(self->pcMu);
+            self->trackOpen = true;
         }
         LogInfo("WebRtcSender", "WebRTC H.264 SRTP video track OPEN");
     });
-    track->onClosed([this]() {
-        if (impl_) {
-            std::lock_guard<std::mutex> lock(impl_->pcMu);
-            impl_->trackOpen = false;
-        }
+    track->onClosed([weakImpl]() {
+        auto self = weakImpl.lock();
+        if (!self) return;
+        std::lock_guard<std::mutex> lock(self->pcMu);
+        self->trackOpen = false;
     });
 
     try {
         pc->setRemoteDescription(rtc::Description(offerSdp, rtc::Description::Type::Offer));
         pc->setLocalDescription(rtc::Description::Type::Answer);
     } catch (const std::exception& ex) {
-        std::lock_guard<std::mutex> lock(peerMu_);
-        lastError_ = std::string("SDP negotiation error: ") + ex.what();
-        LogError("WebRtcSender", lastError_);
+        pc->onGatheringStateChange(nullptr);
+        pc->onStateChange(nullptr);
+        pc->close();
+        std::lock_guard<std::mutex> lock(impl->peerMu);
+        impl->lastError = std::string("SDP negotiation error: ") + ex.what();
+        LogError("WebRtcSender", impl->lastError);
         return false;
     }
 
     {
-        std::unique_lock<std::mutex> lock(gatherMu);
-        gatherCv.wait_for(lock, std::chrono::milliseconds(2500), [&]() { return gatherDone; });
+        std::unique_lock<std::mutex> lock(gatherState->mu);
+        gatherState->cv.wait_for(lock, std::chrono::milliseconds(2500), [&]() { return gatherState->done; });
     }
+    pc->onGatheringStateChange(nullptr);
 
     auto localDesc = pc->localDescription();
     if (!localDesc.has_value()) {
-        std::lock_guard<std::mutex> lock(peerMu_);
-        lastError_ = "Failed to generate local WebRTC SDP answer";
+        pc->onStateChange(nullptr);
+        pc->close();
+        std::lock_guard<std::mutex> lock(impl->peerMu);
+        impl->lastError = "Failed to generate local WebRTC SDP answer";
         return false;
     }
 
     {
-        std::lock_guard<std::mutex> lock(impl_->pcMu);
-        impl_->pc = pc;
-        impl_->videoTrack = track;
-        impl_->rtpConfig = rtpConfig;
-        impl_->srReporter = srReporter;
+        std::lock_guard<std::mutex> lock(impl->pcMu);
+        impl->pc = pc;
+        impl->videoTrack = track;
+        impl->rtpConfig = rtpConfig;
+        impl->srReporter = srReporter;
     }
 
     {
-        std::lock_guard<std::mutex> lock(peerMu_);
-        pairedIp_ = clientIp;
-        lastError_.clear();
+        std::lock_guard<std::mutex> lock(impl->peerMu);
+        impl->pairedIp = clientIp;
+        impl->lastError.clear();
     }
 
     std::string answerSdp = std::string(*localDesc);
@@ -438,36 +505,65 @@ void WebRtcSender::SignalingLoop() {
 
         std::string req;
         char buf[4096]{};
-        int contentLen = -1;
+        size_t contentLen = 0;
         size_t headerEnd = std::string::npos;
+        bool badContentLength = false;
+        bool payloadTooLarge = false;
+        bool readFailed = false;
+
         while (true) {
             int n = recv(cs, buf, sizeof(buf), 0);
-            if (n <= 0) break;
+            if (n <= 0) {
+                if (req.empty() || headerEnd == std::string::npos ||
+                    req.size() < headerEnd + 4 + contentLen) {
+                    readFailed = true;
+                }
+                break;
+            }
+            if (req.size() + static_cast<size_t>(n) > kMaxHttpRequestBytes) {
+                payloadTooLarge = true;
+                break;
+            }
             req.append(buf, n);
             if (headerEnd == std::string::npos) {
                 headerEnd = req.find("\r\n\r\n");
                 if (headerEnd != std::string::npos) {
                     std::string clStr = ExtractHeaderValue(req.substr(0, headerEnd), "Content-Length");
-                    contentLen = clStr.empty() ? 0 : std::stoi(clStr);
+                    size_t maxBody = kMaxHttpRequestBytes - (headerEnd + 4);
+                    if (!ParseContentLength(clStr, maxBody, contentLen)) {
+                        badContentLength = true;
+                        break;
+                    }
+                    if (contentLen > maxBody) {
+                        payloadTooLarge = true;
+                        break;
+                    }
                 }
             }
-            if (headerEnd != std::string::npos &&
-                req.size() >= headerEnd + 4 + static_cast<size_t>(std::max(0, contentLen))) {
+            if (headerEnd != std::string::npos && req.size() >= headerEnd + 4 + contentLen) {
                 break;
             }
-            if (req.size() > 131072) break;
         }
 
         std::string resp;
         if (!IsPrivateOrLoopbackIpv4(clientIp)) {
             LogWarn("WebRtcSender", "Rejected signaling from non-private IP: " + clientIp);
             resp = BuildHttpResponse(403, "Forbidden", "{\"error\":\"private_network_only\"}");
+        } else if (payloadTooLarge) {
+            LogWarn("WebRtcSender", "Rejected oversized HTTP signaling request from " + clientIp);
+            resp = BuildHttpResponse(413, "Payload Too Large", "{\"error\":\"request_too_large\"}");
+        } else if (badContentLength) {
+            LogWarn("WebRtcSender", "Rejected invalid Content-Length from " + clientIp);
+            resp = BuildHttpResponse(400, "Bad Request", "{\"error\":\"invalid_content_length\"}");
+        } else if (readFailed || headerEnd == std::string::npos) {
+            LogWarn("WebRtcSender", "Rejected malformed/incomplete HTTP request from " + clientIp);
+            resp = BuildHttpResponse(400, "Bad Request", "{\"error\":\"malformed_http_request\"}");
         } else if (req.rfind("GET /health", 0) == 0) {
             resp = BuildHttpResponse(200, "OK", "{\"status\":\"ok\",\"transport\":\"webrtc\",\"requiresToken\":true}");
         } else {
-            std::string hdrToken = ExtractHeaderValue(req, "X-VR-Token");
+            std::string hdrToken = ExtractHeaderValue(req.substr(0, headerEnd), "X-VR-Token");
             bool tokenOk = (!hdrToken.empty() && hdrToken == pairingToken_) ||
-                           (req.find("token=" + pairingToken_) != std::string::npos);
+                           (req.substr(0, headerEnd).find("token=" + pairingToken_) != std::string::npos);
 
             if (!tokenOk) {
                 LogWarn("WebRtcSender", "Rejected unauthorized signaling request from " + clientIp);
@@ -478,16 +574,16 @@ void WebRtcSender::SignalingLoop() {
             } else if (req.rfind("POST /offer", 0) == 0) {
                 std::string currentPeer;
                 {
-                    std::lock_guard<std::mutex> lock(peerMu_);
-                    currentPeer = pairedIp_;
+                    std::lock_guard<std::mutex> lock(impl_->peerMu);
+                    currentPeer = impl_->pairedIp;
                 }
-                auto st = state_.load();
+                auto st = impl_->state.load();
                 if (!currentPeer.empty() && currentPeer != clientIp &&
                     (st == StreamConnectionState::Connected || st == StreamConnectionState::Connecting)) {
                     LogWarn("WebRtcSender", "Rejected offer from " + clientIp + " while paired to " + currentPeer);
                     resp = BuildHttpResponse(409, "Conflict", "{\"error\":\"already_paired_to_another_peer\"}");
                 } else {
-                    std::string body = (headerEnd != std::string::npos) ? req.substr(headerEnd + 4) : "";
+                    std::string body = req.substr(headerEnd + 4, contentLen);
                     std::string offerSdp = ExtractJsonStringField(body, "sdp");
                     if (offerSdp.empty()) {
                         resp = BuildHttpResponse(400, "Bad Request", "{\"error\":\"missing_sdp_offer\"}");
@@ -511,7 +607,7 @@ void WebRtcSender::SignalingLoop() {
 }
 
 bool WebRtcSender::SendH264Packet(const EncodedPacket& pkt) {
-    if (pkt.annexBData.empty() || !impl_) return true;
+    if (pkt.annexBData.empty() || !impl_) return false;
 
     bool hasIdr = false;
     ExtractH264ParameterSets(pkt.annexBData, cachedSps_, cachedPps_, hasIdr);
@@ -526,6 +622,7 @@ bool WebRtcSender::SendH264Packet(const EncodedPacket& pkt) {
         open = impl_->trackOpen;
     }
     if (!track || !rtpCfg || !open || !track->isOpen()) {
+        impl_->skippedNotOpen.fetch_add(1);
         return false;
     }
 
@@ -533,7 +630,6 @@ bool WebRtcSender::SendH264Packet(const EncodedPacket& pkt) {
     std::vector<uint8_t> payload;
     const std::vector<uint8_t>* sendBuf = &pkt.annexBData;
     if ((hasIdr || pkt.isKeyFrame) && !cachedSps_.empty() && !cachedPps_.empty()) {
-        // Check if packet already starts with SPS
         bool hasSps = false;
         auto nals = FindAnnexBNals(pkt.annexBData);
         for (auto [s, l] : nals) {
@@ -555,30 +651,31 @@ bool WebRtcSender::SendH264Packet(const EncodedPacket& pkt) {
     try {
         rtpCfg->timestamp = static_cast<uint32_t>((pkt.timestampUs * 90) / 1000);
         if (!track->send(reinterpret_cast<const std::byte*>(sendBuf->data()), sendBuf->size())) {
-            droppedFrames_.fetch_add(1);
+            impl_->droppedFrames.fetch_add(1);
             return false;
         }
-        framesSent_.fetch_add(1);
-        bytesSent_.fetch_add(sendBuf->size());
+        impl_->framesSent.fetch_add(1);
+        impl_->bytesSent.fetch_add(sendBuf->size());
         return true;
     } catch (...) {
-        droppedFrames_.fetch_add(1);
+        impl_->droppedFrames.fetch_add(1);
         return false;
     }
 }
 
 StreamStats WebRtcSender::GetStats() const {
     StreamStats s;
-    s.state = state_.load();
+    if (!impl_) return s;
+    s.state = impl_->state.load();
     {
-        std::lock_guard<std::mutex> lock(peerMu_);
-        s.peerIp = pairedIp_;
-        s.lastError = lastError_;
+        std::lock_guard<std::mutex> lock(impl_->peerMu);
+        s.peerIp = impl_->pairedIp;
+        s.lastError = impl_->lastError;
     }
-    s.framesSent = framesSent_.load();
-    s.bytesSent = bytesSent_.load();
-    s.droppedFrames = droppedFrames_.load();
-    s.encodeLatencyMs = lastEncodeMs_;
+    s.framesSent = impl_->framesSent.load();
+    s.bytesSent = impl_->bytesSent.load();
+    s.droppedFrames = impl_->droppedFrames.load();
+    s.skippedNotOpen = impl_->skippedNotOpen.load();
     return s;
 }
 

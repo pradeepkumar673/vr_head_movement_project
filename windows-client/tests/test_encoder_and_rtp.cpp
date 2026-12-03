@@ -17,6 +17,28 @@
 
 #define CHECK(cond) do { if (!(cond)) { std::cerr << "CHECK FAILED: " #cond " at line " << __LINE__ << "\n"; return 1; } } while(0)
 
+static std::string RawTcpExchangeLocal(uint16_t port, const std::string& rawReq) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return {};
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(port);
+    if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        closesocket(s);
+        return {};
+    }
+    send(s, rawReq.data(), static_cast<int>(rawReq.size()), 0);
+    std::string resp;
+    char buf[4096]{};
+    int n = 0;
+    while ((n = recv(s, buf, sizeof(buf), 0)) > 0) {
+        resp.append(buf, n);
+    }
+    closesocket(s);
+    return resp;
+}
+
 static std::string HttpPostLocal(uint16_t port, const std::string& path, const std::string& token, const std::string& body) {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return {};
@@ -106,17 +128,54 @@ int main() {
         CHECK(sps.size() == 8 && pps.size() == 8 && hasIdr);
     }
 
-    // 2. Encoder probe + initialization
+    // 2. ParseContentLength & SendH264Packet when not open
+    {
+        size_t len = 0;
+        CHECK(vr::WebRtcSender::ParseContentLength("", 131072, len) && len == 0);
+        CHECK(vr::WebRtcSender::ParseContentLength("256", 131072, len) && len == 256);
+        CHECK(!vr::WebRtcSender::ParseContentLength("abc", 131072, len));
+        CHECK(!vr::WebRtcSender::ParseContentLength("-5", 131072, len));
+        CHECK(vr::WebRtcSender::ParseContentLength("99999999999999999", 131072, len) && len > 131072);
+    }
+
+    // 3. Encoder probe + initialization
     vr::H264Encoder encoder;
     vr::EncoderConfig ecfg{ 640, 360, 30, 2'000'000, true };
     CHECK(encoder.Initialize(ecfg));
     std::cout << "Initialized encoder: " << encoder.ActiveBackendName() << "\n";
 
-    // 3. Start real WebRTC sender with pairing token
+    // 4. Start real WebRTC sender with pairing token
     vr::WebRtcSender sender;
     CHECK(sender.Start(18088, "127.0.0.1", "TEST1234"));
 
-    // Reject unauthorized token
+    // Verify SendH264Packet returns false when no WebRTC track is open
+    {
+        vr::EncodedPacket dummy;
+        dummy.timestampUs = 1000;
+        dummy.annexBData = { 0,0,0,1, 0x65, 0x88, 0x84 };
+        CHECK(!sender.SendH264Packet(dummy));
+        auto stBefore = sender.GetStats();
+        CHECK(stBefore.framesSent == 0);
+        CHECK(stBefore.skippedNotOpen == 1);
+    }
+
+    // Malformed HTTP requests must return controlled 400/413 and NOT kill signaling thread
+    {
+        std::string rBadCl = RawTcpExchangeLocal(18088, "POST /offer HTTP/1.1\r\nContent-Length: abc\r\n\r\n{}");
+        CHECK(rBadCl.find("400 Bad Request") != std::string::npos);
+
+        std::string rNegCl = RawTcpExchangeLocal(18088, "POST /offer HTTP/1.1\r\nContent-Length: -10\r\n\r\n");
+        CHECK(rNegCl.find("400 Bad Request") != std::string::npos);
+
+        std::string rHugeCl = RawTcpExchangeLocal(18088, "POST /offer HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n");
+        CHECK(rHugeCl.find("413 Payload Too Large") != std::string::npos);
+
+        std::string rGiantBody(140000, 'A');
+        std::string rTooLarge = RawTcpExchangeLocal(18088, "POST /offer HTTP/1.1\r\nContent-Length: 140000\r\n\r\n" + rGiantBody);
+        CHECK(rTooLarge.find("413 Payload Too Large") != std::string::npos);
+    }
+
+    // Reject unauthorized token (proves signaling thread is still healthy!)
     std::string unauthResp = HttpPostLocal(18088, "/offer", "WRONG", "{\"sdp\":\"v=0\"}");
     CHECK(unauthResp.find("401 Unauthorized") != std::string::npos);
 
