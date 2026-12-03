@@ -178,7 +178,8 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
         val activity = currentActivity
         activity?.runOnUiThread {
             activity.requestedOrientation = if (enabled) {
-                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                // Reverse landscape (ROTATION_270) puts the bottom USB-C charging port on the LEFT side
+                ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
