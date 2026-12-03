@@ -9,6 +9,8 @@ add_library(vr_core STATIC
     src/diagnostics.cpp
     src/wgc_capture.cpp
     src/preview_window.cpp
+    src/h264_encoder.cpp
+    src/webrtc_sender.cpp
 )
 
 target_include_directories(vr_core PUBLIC
@@ -22,6 +24,7 @@ target_link_libraries(vr_core PUBLIC
     psapi
     mfplat
     mfuuid
+    ws2_32
     ole32
     windowsapp
 )
@@ -42,3 +45,7 @@ enable_testing()
 add_executable(test_ring_buffer tests/test_ring_buffer.cpp)
 target_link_libraries(test_ring_buffer PRIVATE vr_core)
 add_test(NAME RingBufferTest COMMAND test_ring_buffer)
+
+add_executable(test_encoder_and_rtp tests/test_encoder_and_rtp.cpp)
+target_link_libraries(test_encoder_and_rtp PRIVATE vr_core)
+add_test(NAME EncoderAndRtpTest COMMAND test_encoder_and_rtp)

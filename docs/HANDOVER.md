@@ -1,35 +1,28 @@
 # DEVELOPMENT HANDOVER SUMMARY
 
 ## Current step
-Prompt 2 of 12: Windows Client Foundation and Safe Game Capture
+Prompt 3 of 12: Hardware Encoding and Local WebRTC Video Sender
 
 ## Gate status
-**PASS (with ETS2 live FPS marked NOT VERIFIED)** — Debug and Release builds pass, `RingBufferTest` CTest passes in both Debug and Release, synthetic moving-window + monitor capture + close/reopen recovery passes at `1920x1080` (~53 FPS, 0.95% CPU, 55 MiB RAM) with normal single-screen monitor output. Live ETS2 `1.62.2.1` FPS baseline vs capture is **NOT VERIFIED** (game not running).
+**PASS (with live phone hotspot test marked NOT VERIFIED)** — Debug and Release builds pass, `RingBufferTest` and `EncoderAndRtpTest` pass 100% in both Debug and Release (`NVIDIA H.264 Encoder MFT` NVENC hardware encoding at ~0.61 ms/frame, RFC 6184 RTP H.264 loopback send/receive verified, public IP rejection verified). Live phone hotspot streaming is **NOT VERIFIED** (phone not connected).
 
 ## Completed functionality
-- Separated Windows client into modular components: `config.hpp`, `logger.hpp`, `frame_ring_buffer.hpp`, `target_selector`, `wgc_capture`, `diagnostics`, `preview_window`, and `main.cpp`.
-- Implemented bounded low-copy GPU texture ring buffer (`FrameRingBuffer`, drops oldest on overflow, never blocks capture/game).
-- Implemented WGC capture (`WgcCapture`) with window & monitor targeting, minimized/closed window detection, D3D11 device-reset handling, and external status preview window (`PreviewWindow`).
+- Implemented `H264Encoder` (`h264_encoder.hpp/.cpp`) with runtime NVENC/MF capability probing, `NVIDIA H.264 Encoder MFT` hardware encoding, and Media Foundation hardware/software fallbacks.
+- Implemented `WebRtcSender` (`webrtc_sender.hpp/.cpp`) with private-network-only local HTTP signaling (`GET/POST /pair`, port `8088`) and RFC 6184 RTP H.264 packetization (Single NAL + FU-A fragmentation, PT=96, 90 kHz clock).
+- Documented local signaling & firewall ports in `docs/SIGNALING_AND_WEBRTC.md`.
 
 ## Files created/modified
+- `windows-client/include/vr/h264_encoder.hpp`
+- `windows-client/src/h264_encoder.cpp`
+- `windows-client/include/vr/webrtc_sender.hpp`
+- `windows-client/src/webrtc_sender.cpp`
+- `windows-client/tests/test_encoder_and_rtp.cpp`
 - `windows-client/CMakeLists.txt`
-- `windows-client/include/vr/config.hpp`
-- `windows-client/include/vr/logger.hpp`
-- `windows-client/include/vr/frame_ring_buffer.hpp`
-- `windows-client/include/vr/target_selector.hpp`
-- `windows-client/include/vr/diagnostics.hpp`
-- `windows-client/include/vr/wgc_capture.hpp`
-- `windows-client/include/vr/preview_window.hpp`
-- `windows-client/src/target_selector.cpp`
-- `windows-client/src/diagnostics.cpp`
-- `windows-client/src/wgc_capture.cpp`
-- `windows-client/src/preview_window.cpp`
-- `windows-client/src/main.cpp`
-- `windows-client/tests/test_ring_buffer.cpp`
+- `docs/SIGNALING_AND_WEBRTC.md`
 - `docs/HANDOVER.md`
 
 ## Dependencies and versions
-- MSVC `14.52.37025` (`cl.exe` `19.52.37029.0`), VS 18 BuildTools, Windows SDK `10.0.26100.0`, CMake, C++20 WinRT.
+- MSVC `14.52.37025`, Windows SDK `10.0.26100.0`, Media Foundation (`mfplat`, `mfuuid`), Winsock2 (`ws2_32`).
 
 ## Build commands
 ```cmd
@@ -37,25 +30,24 @@ Prompt 2 of 12: Windows Client Foundation and Safe Game Capture
 ```
 
 ## Tests with expected/actual outcomes
-- `RingBufferTest` (Debug & Release): **PASS** (`100% tests passed, 0 tests failed out of 1`).
-- `vr_client.exe --test-synthetic --seconds 2`: **PASS** (`108` frames captured at `1920x1080`, `53` FPS, `0.95%` CPU, `55 MiB` RAM, close/reopen recovery OK; monitor remained normal single-screen).
-- Live ETS2 `1.62.2.1` baseline vs capture FPS: **NOT VERIFIED** (ETS2 not launched).
+- `RingBufferTest` (Debug & Release): **PASS**.
+- `EncoderAndRtpTest` (Debug & Release): **PASS** (`NVIDIA H.264 Encoder MFT` selected, `3963` Annex-B bytes encoded, `40` RTP packets sent & received on `127.0.0.1:15004`, `8.8.8.8` rejected).
+- Live phone hotspot stream: **NOT VERIFIED** (phone not connected).
 
 ## Hardware/game version
-- MSI Katana 15 HX B14WEK | RTX 5050 Laptop GPU (Driver 621.47) | Windows 11 10.0.26200 | ETS2 `1.62.2.1`.
+- MSI Katana 15 HX B14WEK | RTX 5050 Laptop GPU (Driver 621.47, NVENC 13.1) | Windows 11 10.0.26200 | ETS2 `1.62.2.1`.
 
 ## Git branch/commit/push
 - Branch: `main` (`origin` = `https://github.com/pradeepkumar673/vr_head_movement_project.git`).
 
 ## Known limitations
-- `CreateForWindow` on a newly spawned window inside a non-interactive shell returns `0x80070057`; monitor fallback (`CreateForMonitor`) works reliably.
-- Live ETS2 FPS comparison pending user/game session.
+- Live hotspot test over Wi-Fi pending Android receiver (Prompts 4–5) and physical phone.
 
 ## Recovery steps
-- Launch ETS2 and run `vr_client.exe --window "Euro Truck Simulator 2" --preview` to verify live game window capture.
+- Connect phone hotspot and run `test_encoder_and_rtp.exe` or `vr_client.exe` once Android receiver is ready.
 
 ## Pending tasks
-- Prompt 3: Hardware Encoding (NVENC / Media Foundation fallback) and Local WebRTC Video Sender.
+- Prompt 4: Android App Shell and Kotlin Native Foundation.
 
 ## Instructions for next prompt
-Proceed to Prompt 3: Add low-latency H.264 encoder (NVENC preferred with Media Foundation hardware/software fallback) and local WebRTC/signaling sender.
+Proceed to Prompt 4: Create the React Native + TypeScript UI and Kotlin native module interfaces in `android-app/`.
