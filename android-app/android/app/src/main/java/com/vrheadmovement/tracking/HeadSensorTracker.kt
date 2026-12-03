@@ -110,7 +110,7 @@ class HeadSensorTracker(
         lastRawYaw = yaw
         lastRawPitch = pitch
         lastRawRoll = roll
-        val sample = processor.process(yaw, pitch, roll, timestampNs, config, System.nanoTime())
+        val sample = processor.process(yaw, pitch, roll, timestampNs, config, timestampNs)
         if (!sample.stale) {
             onOrientation(sample)
         }

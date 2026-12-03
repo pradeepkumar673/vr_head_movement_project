@@ -30,7 +30,7 @@ class VrNativeModule(private val reactCtx: ReactApplicationContext) :
             sample.pitchDeg,
             sample.rollDeg,
             calibrated = true,
-            recenter = false
+            recenter = sample.recenter
         )
     }
     private var lastError: String? = null

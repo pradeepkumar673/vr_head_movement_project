@@ -26,6 +26,35 @@ bool UsbTrackingValidator::IsSeqNewer(uint32_t seq, uint32_t lastSeq) {
     return static_cast<int32_t>(seq - lastSeq) > 0;
 }
 
+size_t UsbTrackingValidator::ResyncMagicBuffer(uint8_t* buf, size_t len) {
+    if (!buf || len <= 1) return 0;
+    // Little-endian bytes of 0x56525431 ("VRT1"): '1' (0x31), 'T' (0x54), 'R' (0x52), 'V' (0x56)
+    constexpr uint8_t kMagic[4] = { 0x31, 0x54, 0x52, 0x56 };
+    for (size_t i = 1; i + 4 <= len; ++i) {
+        if (buf[i] == kMagic[0] && buf[i + 1] == kMagic[1] &&
+            buf[i + 2] == kMagic[2] && buf[i + 3] == kMagic[3]) {
+            const size_t rem = len - i;
+            std::memmove(buf, buf + i, rem);
+            return rem;
+        }
+    }
+    // Preserve up to 3 trailing bytes if they match a prefix of kMagic (handles magic straddling read boundary)
+    for (size_t suffix = (len >= 3 ? 3 : len); suffix >= 1; --suffix) {
+        bool match = true;
+        for (size_t j = 0; j < suffix; ++j) {
+            if (buf[len - suffix + j] != kMagic[j]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            std::memmove(buf, buf + (len - suffix), suffix);
+            return suffix;
+        }
+    }
+    return 0;
+}
+
 void UsbTrackingValidator::Reset() {
     hasLast_ = false;
     lastSeq_ = 0;
@@ -132,13 +161,17 @@ void UsbTrackingReceiver::ReceiverLoop() {
             }
             offset += static_cast<size_t>(n);
             if (offset == sizeof(pkt)) {
-                offset = 0;
                 TrackingSample sample;
-                if (validator_.ValidateAndAccept(pkt, sample) == PacketRejectReason::Ok) {
+                const auto reason = validator_.ValidateAndAccept(pkt, sample);
+                if (reason == PacketRejectReason::Ok) {
+                    offset = 0;
                     accepted_.fetch_add(1);
                     if (onSample_) onSample_(sample);
                 } else {
                     rejected_.fetch_add(1);
+                    offset = (reason == PacketRejectReason::InvalidMagic)
+                        ? UsbTrackingValidator::ResyncMagicBuffer(raw, sizeof(pkt))
+                        : 0;
                 }
             }
         }

@@ -14,6 +14,7 @@ import java.util.zip.CRC32
  */
 class UsbTrackingServer(private val port: Int = 27183) {
     private val running = AtomicBoolean(false)
+    private val socketLock = Any()
     private var serverSocket: ServerSocket? = null
     @Volatile private var clientSocket: Socket? = null
     private var acceptThread: Thread? = null
@@ -28,21 +29,34 @@ class UsbTrackingServer(private val port: Int = 27183) {
         acceptThread = Thread({
             try {
                 val ss = ServerSocket(port, 1, InetAddress.getByName("127.0.0.1"))
-                serverSocket = ss
+                synchronized(socketLock) {
+                    if (!running.get()) {
+                        try { ss.close() } catch (_: Exception) {}
+                        return@Thread
+                    }
+                    serverSocket = ss
+                }
                 while (running.get()) {
                     val sock = ss.accept()
-                    clientSocket?.close()
-                    clientSocket = sock
-                    isClientConnected = true
+                    synchronized(socketLock) {
+                        if (!running.get()) {
+                            try { sock.close() } catch (_: Exception) {}
+                            return@Thread
+                        }
+                        try { clientSocket?.close() } catch (_: Exception) {}
+                        clientSocket = sock
+                        isClientConnected = true
+                    }
                 }
             } catch (_: Exception) {
             } finally {
-                isClientConnected = false
+                synchronized(socketLock) {
+                    isClientConnected = false
+                }
             }
         }, "VrUsbTrackingServer").apply { start() }
     }
 
-    @Synchronized
     fun sendOrientation(
         timestampUs: Long,
         yawDeg: Float,
@@ -51,40 +65,61 @@ class UsbTrackingServer(private val port: Int = 27183) {
         calibrated: Boolean,
         recenter: Boolean
     ): Boolean {
-        val sock = clientSocket ?: return false
+        val sock = synchronized(socketLock) { clientSocket } ?: return false
         return try {
-            val buf = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN)
-            buf.putInt(0x56525431) // "VRT1"
-            buf.putShort(1)
-            val flags = (if (calibrated) 1 else 0) or (if (recenter) 2 else 0)
-            buf.putShort(flags.toShort())
-            buf.putInt((sequence++ and 0xFFFFFFFFL).toInt())
-            buf.putLong(timestampUs)
-            buf.putFloat(yawDeg)
-            buf.putFloat(pitchDeg)
-            buf.putFloat(rollDeg)
-
-            val crc = CRC32().apply { update(buf.array(), 0, 32) }.value.toInt()
-            buf.putInt(crc)
-
-            sock.getOutputStream().write(buf.array())
+            val payload = synchronized(socketLock) {
+                encodeTrackingPacket(sequence++, timestampUs, yawDeg, pitchDeg, rollDeg, calibrated, recenter)
+            }
+            sock.getOutputStream().write(payload)
             true
         } catch (_: Exception) {
-            isClientConnected = false
-            clientSocket?.close()
-            clientSocket = null
+            synchronized(socketLock) {
+                if (clientSocket === sock) {
+                    isClientConnected = false
+                    try { sock.close() } catch (_: Exception) {}
+                    clientSocket = null
+                }
+            }
             false
         }
     }
 
     fun stop() {
         running.set(false)
-        isClientConnected = false
-        try { clientSocket?.close() } catch (_: Exception) {}
-        try { serverSocket?.close() } catch (_: Exception) {}
-        clientSocket = null
-        serverSocket = null
+        synchronized(socketLock) {
+            isClientConnected = false
+            try { clientSocket?.close() } catch (_: Exception) {}
+            try { serverSocket?.close() } catch (_: Exception) {}
+            clientSocket = null
+            serverSocket = null
+        }
         acceptThread?.join(300)
         acceptThread = null
+    }
+
+    companion object {
+        fun encodeTrackingPacket(
+            sequence: Long,
+            timestampUs: Long,
+            yawDeg: Float,
+            pitchDeg: Float,
+            rollDeg: Float,
+            calibrated: Boolean,
+            recenter: Boolean
+        ): ByteArray {
+            val buf = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putInt(0x56525431) // "VRT1"
+            buf.putShort(1)
+            val flags = (if (calibrated) 1 else 0) or (if (recenter) 2 else 0)
+            buf.putShort(flags.toShort())
+            buf.putInt((sequence and 0xFFFFFFFFL).toInt())
+            buf.putLong(timestampUs)
+            buf.putFloat(yawDeg)
+            buf.putFloat(pitchDeg)
+            buf.putFloat(rollDeg)
+            val crc = CRC32().apply { update(buf.array(), 0, 32) }.value.toInt()
+            buf.putInt(crc)
+            return buf.array()
+        }
     }
 }

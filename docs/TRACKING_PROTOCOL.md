@@ -9,7 +9,7 @@
   - `DIRECT_1_TO_1`: 1.0x gain on all axes.
   - `SENSITIVITY`: independent per-axis multiplier in `[0.5, 3.0]`, step `0.1`.
 
-## USB Packet Format (Little-Endian, 32 bytes fixed)
+## USB Packet Format (Little-Endian, 36 bytes fixed)
 Transport: **ADB-over-USB forwarded local TCP socket** (`adb forward tcp:27183 tcp:27183`), bound to `127.0.0.1` only.
 Never assume an ordinary USB cable exposes a serial COM port.
 

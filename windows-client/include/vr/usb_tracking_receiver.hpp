@@ -55,6 +55,8 @@ public:
 
     static uint32_t ComputeCrc32(const uint8_t* data, size_t len);
     static bool IsSeqNewer(uint32_t seq, uint32_t lastSeq);
+    // Scans buf[1..len-1] for "VRT1" LE magic or partial trailing magic prefix, shifts left, returns preserved byte count.
+    static size_t ResyncMagicBuffer(uint8_t* buf, size_t len);
 
 private:
     bool hasLast_ = false;

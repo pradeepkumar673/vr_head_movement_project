@@ -4,7 +4,7 @@
 ### Windows CTest (Debug & Release — 5/5 Passed)
 1. `RingBufferTest`: Bounded 3-slot low-copy ring buffer drop-oldest & clear.
 2. `WebRtcEncoderLoopbackTest`: Real `libdatachannel` ICE/DTLS/SRTP handshake over loopback, `401` token rejection, `400`/`413` malformed/oversized HTTP & invalid `Content-Length` handling, `SendH264Packet` not-open accounting (`skippedNotOpen`), `/unpair`, H.264 SPS/PPS extraction, and `NVIDIA H.264 Encoder MFT` sending frames over SRTP to peer `rtc::PeerConnection`.
-3. `UsbProtocolTest`: 36-byte CRC-32 validation, NaN/range, duplicate/out-of-order, `uint32` wraparound.
+3. `UsbProtocolTest`: 36-byte CRC-32 validation, NaN/Inf/range & stale-timestamp checks, duplicate/out-of-order, `uint32` wraparound, `ResyncMagicBuffer` stream resynchronization, and live loopback `UsbTrackingReceiver` partial-read, garbage-prefix resync, bad-CRC recovery, disconnect callback, and reconnect.
 4. `Ets2BridgeTest`: `FT_SharedMem` deliberate enable, axis inversion/limits, neutralize on disable.
 5. `ResiliencePerfTest`: 3x WebRTC sender start/stop cycles, live loopback TCP USB-socket close → `FT_SharedMem` disconnect neutralization, and 60-frame 720p60 NVENC encode benchmark.
 
@@ -17,8 +17,8 @@
 ### Android TypeScript, Jest & Gradle Unit Tests
 - `tsc --noEmit`: **PASS** (`0` errors)
 - Jest (`settingsStore.test.ts`, `orientationMath.test.ts`, `vrNativeBridge.test.ts`): **PASS** (`3` suites, `6` tests)
-- Gradle `:app:testDebugUnitTest` (`RtpH264DepacketizerTest`, `SensorAndTransportTest`, `ViewerAndDecoderStatusTest`): **PASS** (`8` tests, `0` failures)
-- Gradle `:app:assembleDebug`: **PASS** (`app-debug.apk` built cleanly with bundled JS + `libjingle_peerconnection_so.so` and `SurfaceLifecycleGuard`/`WebRtcStatsParser` fixes)
+- Gradle `:app:testDebugUnitTest` (`RtpH264DepacketizerTest`, `SensorAndTransportTest`, `UsbTrackingProtocolTest`, `ViewerAndDecoderStatusTest`): **PASS** (`10` tests, `0` failures)
+- Gradle `:app:assembleDebug`: **PASS** (`app-debug.apk` built cleanly with bundled JS + `libjingle_peerconnection_so.so` and USB/sensor/viewer fixes)
 
 ## Unverified Physical Device / Live Game Criteria (`NOT VERIFIED`)
 - Physical Android phone hotspot WebRTC + `MediaCodec` + OpenGL ES rendering + 30-min thermal/memory soak: **NOT VERIFIED** (no phone connected).

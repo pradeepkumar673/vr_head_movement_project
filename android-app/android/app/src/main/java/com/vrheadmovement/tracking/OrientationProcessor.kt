@@ -21,7 +21,8 @@ data class OrientationSample(
     val pitchDeg: Float,
     val rollDeg: Float,
     val timestampNs: Long,
-    val stale: Boolean = false
+    val stale: Boolean = false,
+    val recenter: Boolean = false
 )
 
 class OrientationProcessor {
@@ -29,30 +30,36 @@ class OrientationProcessor {
     private var neutralPitch = 0f
     private var neutralRoll = 0f
     private var hasNeutral = false
+    private var pendingRecenterFlag = false
 
     private var smoothedYaw = 0f
     private var smoothedPitch = 0f
     private var smoothedRoll = 0f
     private var lastTimestampNs = 0L
 
+    @Synchronized
     fun recenter(rawYaw: Float, rawPitch: Float, rawRoll: Float) {
         neutralYaw = rawYaw
         neutralPitch = rawPitch
         neutralRoll = rawRoll
         hasNeutral = true
+        pendingRecenterFlag = true
         smoothedYaw = 0f
         smoothedPitch = 0f
         smoothedRoll = 0f
     }
 
+    @Synchronized
     fun reset() {
         hasNeutral = false
+        pendingRecenterFlag = false
         smoothedYaw = 0f
         smoothedPitch = 0f
         smoothedRoll = 0f
         lastTimestampNs = 0L
     }
 
+    @Synchronized
     fun process(
         rawYaw: Float,
         rawPitch: Float,
@@ -67,6 +74,8 @@ class OrientationProcessor {
         }
         val stale = (nowNs - timestampNs) > 250_000_000L
         lastTimestampNs = timestampNs
+        val didRecenter = pendingRecenterFlag
+        if (!stale) pendingRecenterFlag = false
 
         var dy = wrapAngleDeg(rawYaw - neutralYaw)
         var dp = wrapAngleDeg(rawPitch - neutralPitch)
@@ -93,7 +102,7 @@ class OrientationProcessor {
         smoothedPitch = alpha * smoothedPitch + (1f - alpha) * tp
         smoothedRoll = alpha * smoothedRoll + (1f - alpha) * tr
 
-        return OrientationSample(smoothedYaw, smoothedPitch, smoothedRoll, timestampNs, stale)
+        return OrientationSample(smoothedYaw, smoothedPitch, smoothedRoll, timestampNs, stale, didRecenter)
     }
 
     companion object {
