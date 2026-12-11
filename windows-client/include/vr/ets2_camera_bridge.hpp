@@ -51,8 +51,10 @@ public:
 
 private:
     void WriteSharedMemory(float yawRad, float pitchRad, float rollRad, uint32_t dataId);
+    void SyncTrackIrHandshakeLocked();
 
     void* hMapFile_ = nullptr;
+    void* hMutex_ = nullptr;
     void* mappedView_ = nullptr;
     std::atomic<bool> enabled_{ false };
     std::atomic<uint32_t> dataId_{ 0 };
@@ -62,6 +64,7 @@ private:
     Ets2CameraPose lastPose_{};
     std::chrono::steady_clock::time_point lastSampleTime_{};
     bool hasActivePose_ = false;
+    int32_t negotiatedGameId_ = 0;
 };
 
 } // namespace vr

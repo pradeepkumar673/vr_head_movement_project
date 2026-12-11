@@ -1,6 +1,9 @@
 package com.vrheadmovement
 
+import android.hardware.SensorManager
+import android.view.Surface
 import com.vrheadmovement.tracking.GyroIntegrator
+import com.vrheadmovement.tracking.HeadSensorTracker
 import com.vrheadmovement.tracking.OrientationProcessor
 import com.vrheadmovement.tracking.TrackingConfig
 import com.vrheadmovement.video.RtpH264Depacketizer
@@ -66,5 +69,72 @@ class SensorAndTransportTest {
         assertNotNull(out)
         assertArrayEquals(byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1F), out)
         assertTrue(dep.droppedPackets > 0)
+    }
+
+    @Test
+    fun headsetAxisRemapMatchesDisplayOrientation() {
+        assertEquals(
+            SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_Z,
+            HeadSensorTracker.headsetAxesForDisplayRotation(Surface.ROTATION_270)
+        )
+        assertEquals(
+            SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_MINUS_Z,
+            HeadSensorTracker.headsetAxesForDisplayRotation(Surface.ROTATION_90)
+        )
+        assertEquals(
+            SensorManager.AXIS_X to SensorManager.AXIS_MINUS_Z,
+            HeadSensorTracker.headsetAxesForDisplayRotation(Surface.ROTATION_0)
+        )
+        assertEquals(
+            SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Z,
+            HeadSensorTracker.headsetAxesForDisplayRotation(Surface.ROTATION_180)
+        )
+    }
+
+    @Test
+    fun relativeHeadsetAnglesAvoidUprightGimbalLock() {
+        // Upright phone in REVERSE_LANDSCAPE (USB-C left, facing North):
+        // X_dev = Down (0, 0, -1), Y_dev = East (1, 0, 0), Z_dev = South (0, -1, 0)
+        val neutralUpright = floatArrayOf(
+            0f,  1f,  0f,
+            0f,  0f, -1f,
+           -1f,  0f,  0f
+        )
+
+        // 1. Neutral == (0, 0, 0)
+        val zero = HeadSensorTracker.extractRelativeHeadsetAngles(
+            neutralUpright, neutralUpright, Surface.ROTATION_270
+        )
+        assertEquals(0f, zero[0], 0.01f)
+        assertEquals(0f, zero[1], 0.01f)
+        assertEquals(0f, zero[2], 0.01f)
+
+        // 2. Pitch UP 30 deg: X_dev tilts forward (0, +0.5, -0.866025), Y_dev = East, Z_dev = (0, -0.866025, -0.5)
+        val c30 = 0.8660254f
+        val s30 = 0.5f
+        val pitchUp30 = floatArrayOf(
+            0f,  1f,   0f,
+            s30, 0f, -c30,
+           -c30, 0f, -s30
+        )
+        val upOut = HeadSensorTracker.extractRelativeHeadsetAngles(
+            neutralUpright, pitchUp30, Surface.ROTATION_270
+        )
+        assertEquals(0f, upOut[0], 0.05f)
+        assertEquals(30f, upOut[1], 0.05f)
+        assertEquals(0f, upOut[2], 0.05f)
+
+        // 3. Yaw RIGHT 30 deg around world Up: X_dev = Down, Y_dev = (c30, -s30, 0), Z_dev = (-s30, -c30, 0)
+        val yawRight30 = floatArrayOf(
+            0f,  c30, -s30,
+            0f, -s30, -c30,
+           -1f,  0f,   0f
+        )
+        val rightOut = HeadSensorTracker.extractRelativeHeadsetAngles(
+            neutralUpright, yawRight30, Surface.ROTATION_270
+        )
+        assertEquals(30f, rightOut[0], 0.05f)
+        assertEquals(0f, rightOut[1], 0.05f)
+        assertEquals(0f, rightOut[2], 0.05f)
     }
 }

@@ -415,7 +415,11 @@ int main(int argc, char** argv) {
             winrt::uninit_apartment();
             return 1;
         }
-        bridge.SetEnabled(enableEts2);
+        vr::Ets2BridgeConfig etsCfg;
+        etsCfg.enabled = enableEts2;
+        etsCfg.invertYaw = true;   // Headset +yaw turns right; FreeTrack +yaw turns left
+        etsCfg.invertPitch = true; // Headset +pitch looks up; FreeTrack -pitch looks up
+        bridge.SetConfig(etsCfg);
 
         vr::WebRtcSender sender;
         if (!sender.Start(sigPort, bindIp, pairingToken)) {

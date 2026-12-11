@@ -18,12 +18,48 @@ struct InspectFTData {
     float x;
     float y;
     float z;
+    float rawyaw;
+    float rawpitch;
+    float rawroll;
+    float rawx;
+    float rawy;
+    float rawz;
+    float x1, y1, x2, y2, x3, y3, x4, y4;
+};
+struct InspectFTMemMap {
+    InspectFTData data;
+    int32_t gameId;
+    uint8_t tableInts[8];
+    int32_t gameId2;
 };
 #pragma pack(pop)
 
 int main() {
+    // 1. Pre-create FT_SharedMem with ETS2 gameId=13602 to verify Initialize() preserves gameId and populates cipher table.
+    HANDLE hPre = CreateFileMappingW(
+        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(InspectFTMemMap), L"FT_SharedMem");
+    CHECK(hPre != nullptr);
+    auto* preMem = static_cast<InspectFTMemMap*>(
+        MapViewOfFile(hPre, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(InspectFTMemMap)));
+    CHECK(preMem != nullptr);
+    ZeroMemory(preMem, sizeof(InspectFTMemMap));
+    preMem->gameId = 13602;
+
     vr::Ets2CameraBridge bridge;
     CHECK(bridge.Initialize());
+    CHECK(preMem->gameId == 13602);
+    CHECK(preMem->gameId2 == 13602);
+    const uint8_t expectedEts2[8] = { 0x8B, 0xFF, 0x4B, 0x1B, 0x66, 0x29, 0xA3, 0x3E };
+    for (int i = 0; i < 8; ++i) CHECK(preMem->tableInts[i] == expectedEts2[i]);
+
+    // Changing gameId after Initialize negotiates the new cipher via NeutralizeIfStale()
+    preMem->gameId = 13603;
+    CHECK(!bridge.NeutralizeIfStale());
+    CHECK(preMem->gameId2 == 13603);
+    const uint8_t expectedAts[8] = { 0x04, 0x14, 0xF5, 0xF6, 0xD3, 0x5E, 0x65, 0x00 };
+    for (int i = 0; i < 8; ++i) CHECK(preMem->tableInts[i] == expectedAts[i]);
+    UnmapViewOfFile(preMem);
+    CloseHandle(hPre);
 
     // Deliberate enable required: disabled bridge ignores samples
     vr::TrackingSample s;
